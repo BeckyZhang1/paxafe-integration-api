@@ -7,7 +7,7 @@
       "root": ".",
       "entrypoint": "Dockerfile",
       "command": ["python", "-m", "app.worker"],
-      "instances": { "iad1": 1 },
+      "instances": {},
       "resources": { "requests": { "memory": "1Gi" } },
       "terminationGracePeriodSeconds": 30
     }

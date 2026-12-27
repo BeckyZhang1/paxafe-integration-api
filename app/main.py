@@ -215,7 +215,9 @@ async def receive(request: Request, response: Response, account: Account):
 )
 def status(event_id: UUID, account: Account, request: Request):
     """Read one account-scoped snapshot. Both projections appear together on completion."""
+    start = monotonic()
     row = inbox.lookup(event_id, account)
+    request.state.audit["db_ms"] = round(1000 * (monotonic() - start), 2)
     if row is None:
         raise Rejection(404, "NOT_FOUND", "Event not found", "event_id")
     request.state.audit.update(event_id=str(event_id), status=row["status"])

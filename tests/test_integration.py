@@ -1,5 +1,8 @@
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from time import monotonic, sleep
 from uuid import uuid4
 
 import httpx
@@ -250,6 +253,39 @@ def expire(db, event_id, attempts=1):
             ),
             {"n": attempts, "id": event_id},
         )
+
+
+def test_replacement_process_finishes_without_http_or_resubmission(db, cases):
+    receipt = inbox.accept(cases[0], 478, uuid4())
+    # Exit the first process after the claim commits, before either output is written.
+    subprocess.run(
+        [sys.executable, "-c", "from app.inbox import claim; assert claim()[0] is not None"],
+        check=True,
+        timeout=20,
+    )
+    assert inbox.lookup(receipt["id"], 478)["status"] == "processing"
+    assert counts(db) == (1, 0, 0)
+    expire(db, receipt["id"])
+    replacement = subprocess.Popen([sys.executable, "-m", "app.worker"])
+    try:
+        deadline = monotonic() + 20
+        while monotonic() < deadline:
+            assert replacement.poll() is None
+            state = inbox.lookup(receipt["id"], 478)
+            if state["status"] == "completed":
+                break
+            sleep(0.1)
+        assert state["status"] == "completed" and state["attempts"] == 2
+        assert counts(db) == (1, 1, 1)
+    finally:
+        replacement.terminate()
+        try:
+            replacement.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            replacement.kill()
+            replacement.wait()
+            pytest.fail("Worker did not stop on SIGTERM")
+    assert replacement.returncode == 0
 
 
 def test_skip_locked_and_competing_workers(db, cases):

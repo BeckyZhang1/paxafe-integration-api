@@ -1,4 +1,7 @@
 -- Run with psql as an operator. Only aggregate counts leave the database.
+-- Before pausing, wait for unfinished = 0 and inspect any dead letters below.
+SELECT count(*) FILTER (WHERE status IN ('pending','processing','retry')) AS unfinished
+FROM raw_events;
 SELECT account_id,
        count(*) FILTER (WHERE status IN ('pending','retry')) AS queued,
        count(*) FILTER (WHERE status='processing') AS in_flight,
