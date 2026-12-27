@@ -1,0 +1,11 @@
+*
+!alembic.ini
+!alembic
+!alembic/**
+!app
+!app/**
+!uv.lock
+!pyproject.toml
+**/__pycache__
+**/*.pyc
+app/schemas/sample-tive-payloads.json

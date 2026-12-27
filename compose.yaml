@@ -1,0 +1,54 @@
+x-backend: &backend
+  build: .
+  image: paxafe-integration-api:dev
+  environment: &database
+    DATABASE_URL: postgresql://paxafe:${POSTGRES_PASSWORD:?Set a hex password in .env}@db:5432/paxafe
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: paxafe
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: paxafe
+    volumes:
+      - inbox:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paxafe -d paxafe"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    <<: *backend
+    environment:
+      <<: *database
+      API_KEYS: ${API_KEYS:?Set account:key pairs in .env}
+      SENDER_ORIGINS: ${SENDER_ORIGINS:-http://localhost:5173}
+      POOL_SIZE: ${POOL_SIZE:-5}
+      REQUESTS_PER_MINUTE: ${REQUESTS_PER_MINUTE:-300}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *database
+      POOL_SIZE: "1"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 70s
+    restart: unless-stopped
+volumes:
+  inbox:
