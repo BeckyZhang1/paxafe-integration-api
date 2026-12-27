@@ -16,7 +16,7 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, RedirectResponse
 
 from app import inbox, tive
 from app.body import Rejection, read_json
@@ -256,6 +256,11 @@ def status(event_id: UUID, account: Account, request: Request):
 def queue(account: Account):
     """Ready age and queue counts for the authenticated account."""
     return inbox.queue(account)
+
+
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse("/docs")
 
 
 @app.get("/health", responses={503: {"model": Error}})

@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from jsonschema import Draft7Validator, FormatChecker
 
-from app.config import MAX_MS, MIN_MS
+from app.config import MAX_MS, MAX_TEMP_C, MIN_MS, MIN_TEMP_C
 
 
 def validator(filename):
@@ -56,53 +56,75 @@ def timestamp(payload, warnings):
     raise InvalidInput("EntryTimeEpoch", "Expected modern milliseconds or UTC-confirmed seconds")
 
 
-def sanitize(payload):
-    """Copy the recognized sensor fields without mutating the raw snapshot."""
-    warnings = []
-
-    def clean(value, schema, path):
-        kinds = schema.get("type", [])
-        if isinstance(value, dict) and "object" in kinds:
-            fields = schema["properties"]
-            return {
-                k: clean(v, fields[k], f"{path}.{k}" if path else k) if k in fields else v
-                for k, v in value.items()
-            }
-        if (
-            ("number" in kinds or "integer" in kinds)
-            and isinstance(value, str)
-            and path not in ("AccountId", "EntryTimeEpoch")
-        ) and re.fullmatch(
-            r"-?[0-9]{1,100}(?:[.][0-9]{1,100})?(?:[eE][+-]?[0-9]{1,3})?", value.strip()
-        ):
-            number = Decimal(value.strip())
-            if (
-                abs(number.adjusted()) <= 100
-                and len(number.as_tuple().digits) <= 100
-                and ("number" in kinds or number == number.to_integral_value())
-            ):
-                value = int(number) if "integer" in kinds else number
-                if "COERCED_STRING" not in warnings:
-                    warnings.append("COERCED_STRING")
-        if (
-            "null" in kinds
-            and path != "Temperature.Celsius"
-            and value is not None
-            and next(incoming.descend(value, schema), None)
-        ):
-            warnings.append(f"INVALID_OPTIONAL:{path}")
-            return None
+def coerce(value, kinds, path):
+    if not isinstance(value, str) or path in ("AccountId", "EntryTimeEpoch"):
         return value
+    if "number" not in kinds and "integer" not in kinds:
+        return value
+    if not re.fullmatch(
+        r"-?[0-9]{1,100}(?:[.][0-9]{1,100})?(?:[eE][+-]?[0-9]{1,3})?", value.strip()
+    ):
+        return value
+    number = Decimal(value.strip())
+    if abs(number.adjusted()) > 100 or len(number.as_tuple().digits) > 100:
+        return value
+    if "number" in kinds:
+        return number
+    return int(number) if number == number.to_integral_value() else value
 
-    result = clean(payload, incoming.schema, "")
-    if isinstance(result, dict) and isinstance(result.get("Temperature"), dict):
-        primary = result["Temperature"].get("Celsius")
-        if isinstance(primary, (Decimal, int, float)) and Decimal(str(primary)) in (
-            Decimal("327.67"),
-            -32768,
-        ):
-            result["Temperature"]["Celsius"] = None
-            warnings.append("SUSPICIOUS_TEMPERATURE")
+
+def invalid_optional(value, schema, path):
+    return (
+        value is not None
+        and "null" in schema.get("type", [])
+        and path != "Temperature.Celsius"
+        and next(incoming.descend(value, schema), None) is not None
+    )
+
+
+def clean_field(value, schema, path, warnings):
+    kinds = schema.get("type", [])
+    if isinstance(value, dict) and "object" in kinds:
+        fields = schema["properties"]
+        return {
+            k: clean_field(v, fields[k], f"{path}.{k}" if path else k, warnings)
+            if k in fields
+            else v
+            for k, v in value.items()
+        }
+    normalized = coerce(value, kinds, path)
+    if (
+        isinstance(value, str)
+        and not isinstance(normalized, str)
+        and "COERCED_STRING" not in warnings
+    ):
+        warnings.append("COERCED_STRING")
+    if invalid_optional(normalized, schema, path):
+        warnings.append(f"INVALID_OPTIONAL:{path}")
+        return None
+    return normalized
+
+
+def primary_temperature(value):
+    if type(value) not in (int, float, Decimal):
+        return value, None
+    celsius = Decimal(str(value))
+    if celsius in (Decimal("327.67"), -32768):
+        return None, "SUSPICIOUS_TEMPERATURE"
+    if celsius < MIN_TEMP_C or celsius > MAX_TEMP_C:
+        return value, "IMPLAUSIBLE_TEMPERATURE"
+    return value, None
+
+
+def sanitize(payload):
+    """Keep a separate schema-guided copy so validation and processing agree."""
+    warnings = []
+    result = clean_field(payload, incoming.schema, "", warnings)
+    temperature = result.get("Temperature") if isinstance(result, dict) else None
+    if isinstance(temperature, dict) and "Celsius" in temperature:
+        temperature["Celsius"], warning = primary_temperature(temperature["Celsius"])
+        if warning:
+            warnings.append(warning)
     return result, warnings
 
 

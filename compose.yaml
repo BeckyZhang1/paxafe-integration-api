@@ -6,13 +6,13 @@ x-backend: &backend
 
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: paxafe
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: paxafe
     volumes:
-      - inbox:/var/lib/postgresql/data
+      - inbox18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U paxafe -d paxafe"]
       interval: 2s
@@ -46,6 +46,9 @@ services:
     environment:
       <<: *database
       POOL_SIZE: "1"
+      MIN_TEMP_C: ${MIN_TEMP_C:--90}
+      MAX_TEMP_C: ${MAX_TEMP_C:-100}
+      REJECTED_RETENTION_DAYS: ${REJECTED_RETENTION_DAYS:-30}
       MAX_SPEED_KMH: ${MAX_SPEED_KMH:-1000}
     depends_on:
       migrate:
@@ -53,4 +56,4 @@ services:
     stop_grace_period: 70s
     restart: unless-stopped
 volumes:
-  inbox:
+  inbox18:

@@ -47,7 +47,7 @@ def check(db, event, location):
         warnings.append("CONFLICTING_READING")
     previous = db.execute(
         text("""
-      SELECT latitude, longitude, timestamp_ms FROM location_readings
+      SELECT latitude, longitude, timestamp_ms, accuracy FROM location_readings
       WHERE account_id=:account AND device_imei=:imei AND timestamp_ms<:ts
       ORDER BY timestamp_ms DESC,event_id LIMIT 1
     """),
@@ -55,6 +55,10 @@ def check(db, event, location):
     ).first()
     if previous:
         hours = (params["ts"] - previous.timestamp_ms) / 3600000
-        if distance_km(previous[:2], location) > speed_limit * hours:
+        radii_km = (
+            float(previous.accuracy or 0) + float(location.get("location_accuracy") or 0)
+        ) / 1000
+        minimum_km = max(0, distance_km(previous[:2], location) - radii_km)
+        if minimum_km > speed_limit * hours:
             warnings.append("IMPOSSIBLE_MOVEMENT")
     return warnings

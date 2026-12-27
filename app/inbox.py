@@ -15,6 +15,22 @@ class StaleClaim(Exception):
     pass
 
 
+def purge_rejected(days, batch_size=500):
+    """Keep one cleanup pass short, even if multiple workers start together."""
+    with engine.begin() as db:
+        return db.execute(
+            text("""
+            WITH old AS (
+                SELECT id FROM rejected_events
+                WHERE received_at < now() - make_interval(days => :days)
+                ORDER BY received_at, id LIMIT :batch_size FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM rejected_events r USING old WHERE r.id=old.id
+        """),
+            {"days": days, "batch_size": batch_size},
+        ).rowcount
+
+
 def reject(account, request_id, issue, body):
     with engine.begin() as db:
         db.execute(
