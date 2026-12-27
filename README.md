@@ -54,10 +54,16 @@ curl -sS "$API/api/events/$EVENT_ID" -H "X-API-Key: $KEY478" | jq .
 A first POST commits before **202**. Example receipt (illustrative ID):
 
 ```json
-{"event_id":"2a689023-f4f7-4df8-94b8-6db088238583","status":"pending","duplicate":false,"status_url":"/api/events/2a689023-f4f7-4df8-94b8-6db088238583"}
+{"event_id":"2a689023-f4f7-4df8-94b8-6db088238583","account_id":478,"status":"pending","duplicate":false,"status_url":"/api/events/2a689023-f4f7-4df8-94b8-6db088238583"}
 ```
 
 The Location header matches status_url. GET requires the same account, returns 404 for foreign or missing IDs, and exposes attempts, received/updated/completed times, warnings, replay count, mapping version, safe failure details and retry time. On completion, read `data.sensor` and `data.location`. Until then data is null. GET always returns 200 for a found event, including a dead letter. A repeat POST returns the same ID with duplicate=true and 202 while active or 200 when terminal. Inspect status to distinguish outcomes.
+
+### Checking two accounts
+
+Use **sample 1** and wait for completion under the 478 key. Resending the same JSON with that key returns HTTP 200, duplicate=true and the same UUID. The receipt's account_id comes from the authenticated key. A key for 999 posting that unmodified body gets 403 because AccountId is explicitly 478. The account check runs before any duplicate lookup. A GET with the 999 key for the 478 UUID gets 404 to conceal ownership.
+
+**Sample 11** omits AccountId. Each account can accept this synthetic body independently. The first submission per account returns 202 with a different UUID. A later repeat under either account returns that account's own receipt. A service mapping both keys to the same account also permits repeats during key rotation.
 
 | HTTP | Caller action |
 |---|---|
@@ -134,7 +140,7 @@ Use a fresh database and key 478. Numbers are one-based in file order. Every acc
 | POSTGRES_PASSWORD | Compose | Hex value for initial database creation. |
 | API_KEYS | Web and smoke test | Comma-separated account:key pairs. Choose 32 random bytes encoded as hex. Each key is unique. Multiple keys can refer to one account for rotation. |
 | SENDER_ORIGINS | Web | Comma-separated exact browser origins. Defaults to http://localhost:5173. |
-| POOL_SIZE | Web and worker | Five connections per process by default, one for the worker in Compose and Render. No overflow, three-second pool timeout. |
+| POOL_SIZE | Web and worker | Five connections per process by default, one for the worker in Compose and the optional Render configuration. No overflow, three-second pool timeout. |
 | REQUESTS_PER_MINUTE | Web | 300 authenticated calls per account per process by default. Includes polling. |
 | MIN_MS, MAX_MS | Web and worker | Inclusive lower and exclusive upper epoch bounds. Defaults 946684800000 and 4102444800000. |
 | PORT | Container web command | 8000 unless provided by the host. |

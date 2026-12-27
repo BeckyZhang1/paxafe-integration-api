@@ -62,6 +62,7 @@ Status = Literal["pending", "processing", "retry", "completed", "dead_letter"]
 
 class Receipt(BaseModel):
     event_id: UUID
+    account_id: int
     status: Status
     duplicate: bool
     status_url: str
@@ -199,7 +200,11 @@ async def receive(request: Request, response: Response, account: Account):
     if row["status"] in ("completed", "dead_letter"):
         response.status_code = 200
     return Receipt(
-        event_id=row["id"], status=row["status"], duplicate=row["duplicate"], status_url=url
+        event_id=row["id"],
+        account_id=account,
+        status=row["status"],
+        duplicate=row["duplicate"],
+        status_url=url,
     )
 
 

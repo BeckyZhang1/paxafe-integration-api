@@ -159,6 +159,43 @@ async def test_errors_and_isolation(client, cases, db):
 
 
 @pytest.mark.anyio
+async def test_completed_duplicates_are_scoped_to_the_authenticated_account(db, client, cases):
+    explicit = cases[0]
+    body = json.dumps(explicit)
+    first = await client.post(route, content=body, headers={"Content-Type": "application/json"})
+    assert first.status_code == 202 and first.json()["account_id"] == 478
+    assert worker.run_once()
+    forbidden = await client.post(
+        route, content=body, headers={**other, "Content-Type": "application/json"}
+    )
+    assert forbidden.status_code == 403 and forbidden.json()["code"] == "ACCOUNT_MISMATCH"
+    assert "event_id" not in forbidden.json() and "Location" not in forbidden.headers
+    duplicate = await client.post(route, content=body, headers={"Content-Type": "application/json"})
+    assert duplicate.status_code == 200 and duplicate.json()["duplicate"]
+    assert duplicate.json()["event_id"] == first.json()["event_id"]
+    assert (await client.get(first.headers["Location"], headers=other)).status_code == 404
+    assert counts(db) == (1, 1, 1)
+
+
+@pytest.mark.anyio
+async def test_omitted_account_is_inherited_even_after_completion(db, client, cases):
+    payload = json.loads(json.dumps(cases[10]))
+    assert "AccountId" not in payload
+    ids = set()
+    for headers, account in [(key, 478), (other, 999)]:
+        receipt = await client.post(route, headers=headers, json=payload)
+        assert receipt.status_code == 202 and receipt.json()["account_id"] == account
+        ids.add(receipt.json()["event_id"])
+        assert worker.run_once()
+        duplicate = await client.post(route, headers=headers, json=payload)
+        assert duplicate.status_code == 200 and duplicate.json()["duplicate"]
+        assert duplicate.json()["event_id"] == receipt.json()["event_id"]
+        foreign = other if headers == key else key
+        assert (await client.get(receipt.headers["Location"], headers=foreign)).status_code == 404
+    assert len(ids) == 2 and counts(db) == (2, 2, 2)
+
+
+@pytest.mark.anyio
 async def test_race_and_corrections(db, cases, client):
     import asyncio
 
