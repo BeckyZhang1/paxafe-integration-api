@@ -5,7 +5,6 @@ from threading import Barrier
 from time import monotonic, sleep
 from uuid import uuid4
 
-import httpx
 import pytest
 import simplejson as json
 from sqlalchemy import create_engine, event, text
@@ -14,24 +13,10 @@ from sqlalchemy.exc import OperationalError
 from app import db as database
 from app import inbox, tive, worker
 from app.config import MAX_ATTEMPTS
-from app.main import app
 
 key = {"X-API-Key": "local-test-key-478"}
 other = {"X-API-Key": "local-test-key-999"}
 route = "/api/webhook/tive"
-
-
-@pytest.fixture
-async def client(db):
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test", headers=key
-    ) as c:
-        yield c
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 
 
 def counts(db):
@@ -49,7 +34,7 @@ async def test_fixture_matrix(db, client, cases):
         r = await client.post(
             route, content=json.dumps(p), headers={"Content-Type": "application/json"}
         )
-        if i in (2, 5, 8, 9, 13):
+        if i in (2, 5, 9, 13):
             assert r.status_code == 422
             assert r.json()["path"] in [
                 "DeviceId",
@@ -80,11 +65,14 @@ async def test_fixture_matrix(db, client, cases):
         tive.location_schema.validate(location)
         assert (
             sensor["temperature"]
-            == {1: 10.08, 3: 4.5, 4: 4.63, 6: 5.25, 7: -18.5, 10: 6.13, 11: 22, 12: 4.75}[i]
+            == {1: 10.08, 3: 4.5, 4: 4.63, 6: 5.25, 7: -18.5, 8: 10.5, 10: 6.13, 11: 22, 12: 4.75}[
+                i
+            ]
         )
         assert result["warnings"] == {
             1: ["SHIPMENT_DEVICE_MISMATCH"],
-            4: ["SUSPICIOUS_PROBE"],
+            4: ["SUSPICIOUS_PROBE", "IMPOSSIBLE_MOVEMENT"],
+            8: ["COERCED_STRING", "SHIPMENT_DEVICE_MISMATCH"],
             6: ["SECONDS_TO_MS"],
             7: ["SUSPICIOUS_PROBE"],
             12: ["UTC_MISMATCH"],
@@ -114,7 +102,7 @@ async def test_fixture_matrix(db, client, cases):
                 location["address"] is location["location_accuracy"] is sensor["humidity"] is None
             )
         assert counts(db) == (accepted, accepted, accepted)
-    assert accepted == 8 and counts(db) == (8, 8, 8)
+    assert accepted == 9 and counts(db) == (9, 9, 9)
 
 
 @pytest.mark.anyio
@@ -146,7 +134,6 @@ async def test_errors_and_isolation(client, cases, db):
     assert (await client.post(route, headers={"X-API-Key": "bad"}, json=p)).status_code == 401
     assert (await client.post(route, json=dict(p, AccountId="999"))).status_code == 422
     assert (await client.post(route, json=dict(p, DeviceName=" "))).status_code == 422
-    assert (await client.post(route, json=dict(p, Battery={"Percentage": 101}))).status_code == 422
     assert (await client.post(route, json=dict(p, EntryTimeUtc="invalid"))).status_code == 422
     assert counts(db) == (0, 0, 0)
     r = await client.post(route, json=p)

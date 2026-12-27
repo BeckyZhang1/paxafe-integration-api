@@ -6,12 +6,50 @@ from uuid import uuid4
 import simplejson as json
 from sqlalchemy import text
 
+from app import quality
 from app.config import LEASE_SECONDS, MAX_ATTEMPTS
 from app.db import engine
 
 
 class StaleClaim(Exception):
     pass
+
+
+def reject(account, request_id, issue, body):
+    with engine.begin() as db:
+        db.execute(
+            text("""
+            INSERT INTO rejected_events(id,account_id,request_id,http_status,code,path,body)
+            VALUES (:id,:account,:request,:status,:code,:path,:body)
+        """),
+            {
+                "id": uuid4(),
+                "account": account,
+                "request": request_id,
+                "status": issue.status,
+                "code": issue.code,
+                "path": issue.path,
+                "body": body,
+            },
+        )
+
+
+def queue(account):
+    with engine.connect() as db:
+        return (
+            db.execute(
+                text("""
+            SELECT count(*) FILTER (WHERE status='dead_letter') AS dead_letters,
+              count(*) FILTER (WHERE status IN ('pending','retry')) AS queued,
+              extract(epoch FROM now()-min(available_at) FILTER
+                (WHERE status IN ('pending','retry') AND available_at<=now()))::float AS oldest_ready_seconds
+            FROM raw_events WHERE account_id=:account
+        """),
+                {"account": account},
+            )
+            .mappings()
+            .one()
+        )
 
 
 def accept(payload, account, request_id):
@@ -120,6 +158,7 @@ def claim():
                       updated_at=clock_timestamp()
                     FROM candidate WHERE e.id=candidate.id
                     RETURNING e.id, account_id, provider, raw_payload, attempts, claim_token, first_request_id,
+                              device_imei, fingerprint, received_at,
                       extract(epoch FROM updated_at - received_at)*1000 AS queue_ms
                 """),
                 {"limit": MAX_ATTEMPTS, "token": uuid4(), "seconds": LEASE_SECONDS},
@@ -148,6 +187,7 @@ def complete(event, pair, version):
     sensor, location, warnings = pair
     with engine.begin() as db:
         owner = lock_owned(db, event)
+        warnings = [*warnings, *quality.check(db, event, location)]
         common = {
             "id": event["id"],
             "account": event["account_id"],

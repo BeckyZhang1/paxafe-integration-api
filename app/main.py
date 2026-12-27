@@ -31,18 +31,20 @@ header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 # Small per-process demo quota. Bound memory by the configured account set.
-per_minute = int(os.getenv("REQUESTS_PER_MINUTE", "300"))
-windows: dict[int, tuple[float, int]] = {}
+per_minute = int(os.getenv("GET_REQUESTS_PER_MINUTE", "300"))
+post_limit = int(os.getenv("POST_REQUESTS_PER_MINUTE", "1200"))
+windows: dict[tuple[int, str], tuple[float, int]] = {}
 guard = Lock()
 
 
-def limit(account):
+def limit(account, method):
+    account = (account, method)
     with guard:
         now = monotonic()
         start, count = windows.get(account, (now, 0))
         if now - start >= 60:
             start, count = now, 0
-        if count >= per_minute:
+        if count >= (post_limit if method == "POST" else per_minute):
             raise Rejection(429, "RATE_LIMIT", "Account quota reached. Retry in one minute.")
         windows[account] = (start, count + 1)
 
@@ -51,7 +53,8 @@ def authenticate(request: Request, key: Annotated[str | None, Security(header)])
     if key and len(key) <= 256 and key.isascii() and len(request.headers.getlist("X-API-Key")) == 1:
         for configured, account in keys.items():
             if secrets.compare_digest(configured, key):
-                limit(account)
+                limit(account, request.method)
+                request.state.account = account
                 return account
     raise Rejection(401, "UNAUTHORIZED", "Provide a valid X-API-Key", "X-API-Key")
 
@@ -146,6 +149,20 @@ app.add_middleware(
 
 @app.exception_handler(Rejection)
 async def reject(request: Request, exc: Rejection):
+    if exc.status in (400, 403, 422) and hasattr(request.state, "payload_bytes"):
+        try:
+            await run_in_threadpool(
+                inbox.reject,
+                request.state.account,
+                request.state.id,
+                exc,
+                request.state.payload_bytes,
+            )
+        except SQLAlchemyError:
+            return error(
+                request,
+                Rejection(503, "DATABASE", "Could not record rejection. Retry the request."),
+            )
     return error(request, exc)
 
 
@@ -233,6 +250,12 @@ def status(event_id: UUID, account: Account, request: Request):
     # Avoid Pydantic's default Decimal-to-string serialization for telemetry.
     content = model.model_dump(mode="json", exclude={"data"})
     return Response(simplejson.dumps({**content, "data": data}), media_type="application/json")
+
+
+@app.get("/api/queue")
+def queue(account: Account):
+    """Ready age and queue counts for the authenticated account."""
+    return inbox.queue(account)
 
 
 @app.get("/health", responses={503: {"model": Error}})

@@ -56,7 +56,58 @@ def timestamp(payload, warnings):
     raise InvalidInput("EntryTimeEpoch", "Expected modern milliseconds or UTC-confirmed seconds")
 
 
+def sanitize(payload):
+    """Copy the recognized sensor fields without mutating the raw snapshot."""
+    warnings = []
+
+    def clean(value, schema, path):
+        kinds = schema.get("type", [])
+        if isinstance(value, dict) and "object" in kinds:
+            fields = schema["properties"]
+            return {
+                k: clean(v, fields[k], f"{path}.{k}" if path else k) if k in fields else v
+                for k, v in value.items()
+            }
+        if (
+            ("number" in kinds or "integer" in kinds)
+            and isinstance(value, str)
+            and path not in ("AccountId", "EntryTimeEpoch")
+        ) and re.fullmatch(
+            r"-?[0-9]{1,100}(?:[.][0-9]{1,100})?(?:[eE][+-]?[0-9]{1,3})?", value.strip()
+        ):
+            number = Decimal(value.strip())
+            if (
+                abs(number.adjusted()) <= 100
+                and len(number.as_tuple().digits) <= 100
+                and ("number" in kinds or number == number.to_integral_value())
+            ):
+                value = int(number) if "integer" in kinds else number
+                if "COERCED_STRING" not in warnings:
+                    warnings.append("COERCED_STRING")
+        if (
+            "null" in kinds
+            and path != "Temperature.Celsius"
+            and value is not None
+            and next(incoming.descend(value, schema), None)
+        ):
+            warnings.append(f"INVALID_OPTIONAL:{path}")
+            return None
+        return value
+
+    result = clean(payload, incoming.schema, "")
+    if isinstance(result, dict) and isinstance(result.get("Temperature"), dict):
+        primary = result["Temperature"].get("Celsius")
+        if isinstance(primary, (Decimal, int, float)) and Decimal(str(primary)) in (
+            Decimal("327.67"),
+            -32768,
+        ):
+            result["Temperature"]["Celsius"] = None
+            warnings.append("SUSPICIOUS_TEMPERATURE")
+    return result, warnings
+
+
 def validate(payload):
+    payload, _ = sanitize(payload)
     error = next(incoming.iter_errors(payload), None)
     if error:
         path = list(error.path)
@@ -102,7 +153,7 @@ def address(full):
 
 
 def transform(payload: dict) -> ReadingPair:
-    warnings = []
+    payload, warnings = sanitize(payload)
     common = {
         "device_id": payload["DeviceName"],
         "device_imei": payload["DeviceId"],

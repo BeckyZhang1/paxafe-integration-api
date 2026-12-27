@@ -72,4 +72,5 @@ async def read_json(request):
         if len(body) + len(chunk) > LIMIT:
             raise Rejection(413, "BODY_LIMIT", "Maximum body is 256 KiB")
         body.extend(chunk)
+    request.state.payload_bytes = bytes(body)
     return parse(body)

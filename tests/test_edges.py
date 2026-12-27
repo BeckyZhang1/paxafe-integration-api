@@ -77,9 +77,8 @@ def test_old_and_new_account_keys_overlap(db, monkeypatch):
 def test_nested_error_and_unknowns(cases):
     p = cases[10]
     p["Location"]["LocationMethod"] = "satellite"
-    with pytest.raises(tive.InvalidInput) as exc:
-        tive.validate(p)
-    assert exc.value.path == "Location.LocationMethod"
+    tive.validate(p)
+    assert "INVALID_OPTIONAL:Location.LocationMethod" in tive.transform(p).warnings
     p["Location"]["LocationMethod"] = "gps"
     p["Location"]["Latitude"] = -90
     p["Location"]["Longitude"] = 180

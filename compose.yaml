@@ -32,7 +32,8 @@ services:
       API_KEYS: ${API_KEYS:?Set account:key pairs in .env}
       SENDER_ORIGINS: ${SENDER_ORIGINS:-http://localhost:5173}
       POOL_SIZE: ${POOL_SIZE:-5}
-      REQUESTS_PER_MINUTE: ${REQUESTS_PER_MINUTE:-300}
+      POST_REQUESTS_PER_MINUTE: ${POST_REQUESTS_PER_MINUTE:-1200}
+      GET_REQUESTS_PER_MINUTE: ${GET_REQUESTS_PER_MINUTE:-300}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -45,6 +46,7 @@ services:
     environment:
       <<: *database
       POOL_SIZE: "1"
+      MAX_SPEED_KMH: ${MAX_SPEED_KMH:-1000}
     depends_on:
       migrate:
         condition: service_completed_successfully

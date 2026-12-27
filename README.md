@@ -1,5 +1,10 @@
 # PAXAFE integration API
 
+**[Sender](https://mock-tive-sender-gules.vercel.app) · [API docs](https://paxafe-integration-api-eight.vercel.app/docs) · [Database status](https://paxafe-integration-api-eight.vercel.app/health)**
+
+The review environment uses a separate worker. Start the worker before submitting new data. A 202 receipt stays pending while the worker is off. Use synthetic samples and enter the test key in the sender at runtime.
+
+
 Receives a Tive snapshot and returns a durable event ID. A separate Python worker produces two PAXAFE readings. A completed event always exposes both readings in one account-scoped response.
 
 ## Run the demo
@@ -90,14 +95,22 @@ flowchart LR
   B -->|one scoped snapshot| F
 ```
 
-* `app/main.py` authenticates, streams a bounded body and validates the original against Draft 7, including date-time formats. A synchronous SQLAlchemy transaction runs in the thread pool. The database row is also the work item. A database outage blocks acceptance. A stopped worker leaves accepted rows durable.
+* `app/main.py` authenticates, streams a bounded body and validates a sanitized copy against Draft 7, including date-time formats. A synchronous SQLAlchemy transaction runs in the thread pool. The database row is also the work item. A database outage blocks acceptance. A stopped worker leaves accepted rows durable.
 * `app/inbox.py` contains transaction boundaries and SQL. Uniqueness covers account, provider and SHA-256 of sorted, compact, UTF-8 JSON. The digest covers the entire parsed object including unknowns. simplejson preserves decimals, emits integers as integers and renders decimals with their parsed scale and exponent. Key order and whitespace disappear. Omitted versus explicit account, metadata edits and some numeric spelling changes (10 vs 10.0) can produce distinct events. Identical independent snapshots collapse while retained. Prefer a stable upstream event ID if available.
 * PostgreSQL handles competing inserts with ON CONFLICT DO NOTHING. The next SELECT gets a fresh READ COMMITTED snapshot. A correction at the same IMEI and time has its own event and pair. Device/time is a nonunique search index. The raw JSONB preserves parsed content, including source units. Source epoch and canonical milliseconds are separate columns.
 * A short claim transaction uses SKIP LOCKED, a fresh UUID token per attempt and a 60-second lease measured by the database. It also closes up to 50 expired final claims per pass. Mapping and schema checks run after claim commit. A worker entering its publication transaction locks the row, checks status, token and unexpired lease, inserts both projections and repeats the ownership check at the final UPDATE. A failed guard rolls back both. A stale owner cannot apply failure either. Primary keys and composite foreign keys protect event and account integrity.
 * Claims may repeat after a crash. Publication is atomic per event. Five claims total, exponential retry starting around two seconds with jitter. Retry time lives in PostgreSQL. A database outage leaves lease recovery to another poll. Constraint or contract failures go straight to dead_letter. Unexpected failures have a bounded retry budget. The worker backs off when idle and stops claiming on SIGTERM. Short local transforms need no lease renewal. Introduce fenced renewal before adding slow external work.
 * `app/tive.py` owns field meanings. The worker registry selects a versioned mapping. It validates the sensor and location separately using the unmodified output schemas before starting publication. Searchable values and complete JSONB derive from the same pair. The status query reads both with a single join, omitting raw payloads.
 
-## Assumptions and mapping decisions
+## Validation and operations
+
+Read [assumptions and tradeoffs](ASSUMPTIONS.md) for the decision behind each mapping. Version 2 accepts bounded numeric strings in measurements, including the sample 8 temperatures and signal strength. It keeps the original JSON and digest. A malformed required value fails validation. Invalid optional fields become null with a field-specific warning. Sentinel primary temperatures become null with SUSPICIOUS_TEMPERATURE. A probe never replaces the primary measurement.
+
+An authenticated **GET /api/queue** shows only the current account's pending/retry total, oldest ready age in seconds (null when none) and dead-letter count. GET /health checks database readiness. Authenticated 400, 403 and 422 intake responses require a committed rejected_events row containing the bounded body and safe diagnostic. A failed audit insert produces 503. Never include credentials inside submitted JSON.
+
+For an existing install at 001, run `uv run alembic upgrade head` before restarting web and worker. Verify revision 002. Downgrading this migration removes rejection evidence.
+
+## Mapping decisions
 
 The three supplied schemas in `app/schemas` define the structural contracts. The following policies resolve gaps in the examples.
 
@@ -114,18 +127,18 @@ The three supplied schemas in `app/schemas` define the structural contracts. The
 
 ### Sample outcomes
 
-Use a fresh database and key 478. Numbers are one-based in file order. Every accepted case should complete.
+Use a fresh database and key 478. Numbers are one-based in file order. All accepted snapshots should complete while the worker runs. The 478 key admits eight scenarios and rejects five. Switching to 999 for #10 gives nine completed pairs total.
 
 | # | POST | Expected result |
 |---|---|---|
 | 1 | 202 | Both full output examples, shipment device mismatch |
 | 2 | 422 | Latitude 95 |
 | 3 | 202 | GPS, 5 m, High |
-| 4 | 202 | Suspicious probe, primary 4.625 → 4.63 |
+| 4 | 202 | Suspicious probe, primary 4.625 → 4.63 and speed warning if #3 completed first |
 | 5 | 422 | Missing DeviceId |
 | 6 | 202 | Confirmed seconds → 1739561246000, warning |
 | 7 | 202 | Null shipment, suspicious probe, −18.5 °C, Cellular, 500 m Low |
-| 8 | 422 | Numeric strings |
+| 8 | 202 | Numeric strings accepted with COERCED_STRING and shipment mismatch |
 | 9 | 422 | Longitude −200 |
 | 10 | 403 | With the account 999 key, 202 and 6.13 °C |
 | 11 | 202 | Missing account inherited, absent optional values null |
@@ -141,7 +154,9 @@ Use a fresh database and key 478. Numbers are one-based in file order. Every acc
 | API_KEYS | Web and smoke test | Comma-separated account:key pairs. Choose 32 random bytes encoded as hex. Each key is unique. Multiple keys can refer to one account for rotation. |
 | SENDER_ORIGINS | Web | Comma-separated exact browser origins. Defaults to http://localhost:5173. |
 | POOL_SIZE | Web and worker | Five connections per process by default, one for the worker in Compose and the optional Render configuration. No overflow, three-second pool timeout. |
-| REQUESTS_PER_MINUTE | Web | 300 authenticated calls per account per process by default. Includes polling. |
+| POST_REQUESTS_PER_MINUTE | API | 1200 intake requests per account per process. |
+| GET_REQUESTS_PER_MINUTE | API | 300 status and queue requests per account per process. |
+| MAX_SPEED_KMH | Worker | 1000 by default. Applied to earlier completed readings. |
 | MIN_MS, MAX_MS | Web and worker | Inclusive lower and exclusive upper epoch bounds. Defaults 946684800000 and 4102444800000. |
 | PORT | Container web command | 8000 unless provided by the host. |
 
@@ -157,7 +172,7 @@ uv run alembic upgrade head
 uv run pytest -q
 ```
 
-**Use a disposable database.** Integration fixtures truncate the three tables and guard the database name with a _test suffix. Keep the live worker off that database. Tests use independent PostgreSQL connections for racing HTTP requests, locked rows, reclaim, stale completion/failure, final crash, rollback mid-publication, retry budgets and uncertain commits. Unit tests exercise the schemas and pure mapper. The fixture matrix also inspects committed pairs and row counts. GitHub Actions runs these checks on PostgreSQL 17, reverses the disposable migration and starts a second clean Compose stack for a black-box check.
+**Use a disposable database.** Integration fixtures truncate the four application tables and guard the database name with a _test suffix. Keep the live worker off that database. Tests use independent PostgreSQL connections for racing HTTP requests, locked rows, reclaim, stale completion/failure, final crash, rollback mid-publication, retry budgets and uncertain commits. Unit tests exercise the schemas and pure mapper. The fixture matrix also inspects committed pairs and row counts. GitHub Actions runs these checks on PostgreSQL 17, reverses the disposable migration and starts a second clean Compose stack for a black-box check.
 
 Run `uv run python ops/smoke.py` from a host with API_KEYS and optional BASE_URL configured for an isolated demo. It posts supplied samples and checks completion, duplicates and errors. Use the account 478 key first. To scale locally use `docker compose up -d --scale worker=2`. Each worker claims one row at a time.
 
@@ -165,8 +180,8 @@ Run `uv run python ops/smoke.py` from a host with API_KEYS and optional BASE_URL
 * With the processing fault fixed, an operator with database access can use `docker compose exec worker python -m app.replay EVENT_UUID --reason "Fixed mapping"`. This resets attempts only on a dead letter. It preserves the ID, body and digest, and records previous attempts, failure, database operator, reason and time. Avoid sensitive details in the reason. Completed results require a separate versioned backfill design.
 * Production configuration and release sequencing are in [DEPLOYMENT.md](DEPLOYMENT.md). For a 401 inspect key/account assignment. For a browser network error check the exact allowed origin and the sender's build-time API URL. For persistent 503s verify migration state, connection budget and lock waits.
 
-## Live walkthrough
-
-Open `app/tive.py` and `tests/test_tive.py`. Send sample 1, check the mismatch and the −0.563 midpoint, then resend to demonstrate stable identity. Change only the temperature and show a second ID at the same time. Stop the worker, send a generated reading, start it again and refresh. For a live change, edit the accuracy boundaries and the parameterized test together, increment the mapping version in `app/worker.py`, restart the worker, and submit a new payload.
+## Storage and scaling
 
 PostgreSQL gives one durable intake write and one consistency boundary. The trade-off is shared storage, polling, index churn and no strict FIFO ordering across workers. Track queue age, database latency, per-account load and vacuum pressure before adding capacity. Define retention with the dedupe horizon because purging an event reopens its fingerprint. Keep active rows until terminal and protect raw telemetry with restricted database access, encrypted backups and tested restore procedures. If fan-out or isolation later warrants a broker, publish via an outbox or change stream and retain idempotent consumers.
+
+If measured volume exceeds this design, partition a Kafka stream by IMEI for per-device ordering, put historical readings in time-series storage and archive raw inputs under a retention policy. The current app uses PostgreSQL alone.

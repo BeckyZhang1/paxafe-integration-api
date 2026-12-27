@@ -13,7 +13,7 @@ from app import inbox, tive
 from app.db import engine
 
 log = logging.getLogger("worker")
-TRANSFORMS = {"Tive": ("1", tive.transform)}
+TRANSFORMS = {"Tive": ("2", tive.transform)}
 
 
 def process(event):

@@ -18,7 +18,7 @@ with httpx.Client(
     base_url=os.getenv("BASE_URL", "http://localhost:8000"), headers={"X-API-Key": key}, timeout=10
 ) as client:
     client.get("/health").raise_for_status()
-    for n, expected in [(1, 202), (2, 422), (10, 403), (11, 202)]:
+    for n, expected in [(1, 202), (2, 422), (10, 403), (11, 202), (8, 202)]:
         payload = payloads[n - 1]["payload"]
         result = client.post("/api/webhook/tive", json=payload)
         assert result.status_code == expected or (expected == 202 and result.status_code == 200)
