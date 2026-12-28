@@ -43,6 +43,8 @@ sequenceDiagram
     A-->>T: Status, warnings and both readings
 ```
 
+[View the database design and column definitions](#database-design).
+
 ## Key decisions
 
 | Decision | Why | Cost |
@@ -174,3 +176,105 @@ A separate broker would introduce a second delivery path for the same pair. The 
 An administrative console would need a separate authorization model. Operators can inspect the queue and replay a specific dead letter today.
 
 A rules engine and shipment alerts need product-specific policies that the input schemas cannot supply.
+
+## Database design
+
+PostgreSQL stores accepted reports in `raw_events`. Each row also serves as a queue entry and a receipt for retries. The worker saves the two readings and marks the event `completed` in one transaction. Authenticated reports rejected with HTTP 400, 403 or 422 go to `rejected_events` and never enter the queue.
+
+[Accepted events](#raw_events) · [Sensor readings](#sensor_readings) · [Location readings](#location_readings) · [Rejected requests](#rejected_events) · [Migration version](#alembic_version)
+
+**Required and optional fields.** A dash in the default column means the writer must supply a value. A nullable field defaults to `NULL` when omitted. Some fields become mandatory as the event changes state. For example, PostgreSQL requires a claim token while a worker owns the event.
+
+**Webhook versus storage.** The API derives `account_id` from the key even when the report omits `AccountId`. A report must include `Temperature.Celsius`, but it can explicitly supply `null`. The worker then stores SQL `NULL` in `sensor_readings.temperature`. [Mapping decisions](ASSUMPTIONS.md)
+
+**Time and precision.** `timestamptz` stores an instant, and `now()` uses the transaction start time. The mapper rounds measurements before insertion. PostgreSQL leaves the precision and scale of `numeric` columns open.
+
+### raw_events
+
+One row per distinct report within an account and provider. A unique constraint on `(account_id, provider, fingerprint)` lets a retry reuse the original event ID. A correction with the same device and time but different content gets its own ID. [Intake and worker queries](app/inbox.py)
+
+| Column | PostgreSQL type | NULL allowed | Default | Purpose and constraints |
+|---|---|---|---|---|
+| `id` | `uuid` | No | — | Primary key. The API generates a UUID for the event. |
+| `account_id` | `bigint` | No | — | Account authenticated by the API key. |
+| `provider` | `text` | No | — | Source integration. The API supplies `Tive`. |
+| `fingerprint` | `char(64)` | No | — | Hex SHA-256 of the report serialized with sorted keys and compact separators. |
+| `raw_payload` | `jsonb` | No | — | Accepted JSON before mapping. JSONB preserves values, while whitespace and key order can change. |
+| `first_request_id` | `uuid` | No | — | Request UUID from the first accepted delivery. Retries keep the first ID here and get their own HTTP request IDs. |
+| `device_imei` | `varchar(15)` | No | — | Top-level `DeviceId`. Intake requires 15 digits and preserves leading zeros. |
+| `source_epoch` | `bigint` | No | — | Original `EntryTimeEpoch`, ≥ 0. Preserves the submitted unit before conversion. |
+| `status` | `text` | No | `'pending'` | One of `pending`, `processing`, `retry`, `completed` or `dead_letter`. |
+| `attempts` | `integer` | No | `0` | Claims since intake or the last manual replay, ≥ 0. Each claim increments it. |
+| `available_at` | `timestamptz` | No | `now()` | Earliest claim time for pending work or a scheduled retry. |
+| `lease_expires_at` | `timestamptz` | Yes | `NULL` | Required only in `processing` and null in every other state. Expiry allows recovery. |
+| `claim_token` | `uuid` | Yes | `NULL` | Required only in `processing` and null in every other state. The worker verifies this UUID before publishing. |
+| `received_at` | `timestamptz` | No | `now()` | Time of first acceptance. |
+| `updated_at` | `timestamptz` | No | `now()` | Time of the latest processing state update. |
+| `completed_at` | `timestamptz` | Yes | `NULL` | Set on completion and null in all other states. |
+| `last_error_code` | `text` | Yes | `NULL` | Most recent processing failure code. Success or replay clears it. |
+| `last_error` | `text` | Yes | `NULL` | Safe description of the processing failure. Success or replay clears it. |
+| `warnings` | `jsonb` | No | `'[]'` | JSON array of mapping and data quality warnings saved at completion. |
+| `transformation_version` | `text` | Yes | `NULL` | Version of the mapping that produced the saved pair. The worker sets it on success. |
+| `replay_count` | `integer` | No | `0` | Manual requeues from `dead_letter`, ≥ 0. Duplicate deliveries leave this count alone. |
+| `last_replayed_at` | `timestamptz` | Yes | `NULL` | Time of the most recent manual requeue. |
+| `replay_history` | `jsonb` | No | `'[]'` | Array of replay times, database users, reasons, prior attempts and previous errors. |
+
+**Queue indexes.** `ready` orders pending and retry rows by `(available_at, received_at, id)`. `expired` indexes `(lease_expires_at, id)` for processing rows. `snapshots` indexes `(account_id, device_imei, source_epoch)` for source-time lookups.
+
+### sensor_readings
+
+Each reading table uses `event_id` as its primary key, so an event can have at most one row in each table. Both use the composite foreign key `(event_id, account_id, device_imei)` referencing the unique key `raw_events(id, account_id, device_imei)`. PostgreSQL rejects a reading linked to the wrong account or tracker. The worker transaction guarantees that completed events have both rows.
+
+| Column | PostgreSQL type | NULL allowed | Default | Purpose and constraints |
+|---|---|---|---|---|
+| `event_id` | `uuid` | No | — | Primary key. Matches the accepted event ID. |
+| `account_id` | `bigint` | No | — | Account that owns the event. |
+| `device_imei` | `varchar(15)` | No | — | Tracker identifier from the parent event. |
+| `timestamp_ms` | `bigint` | No | — | Normalized Unix time in milliseconds, ≥ 0. |
+| `normalized_payload` | `jsonb` | No | — | Full validated sensor JSON, including fields without dedicated columns. |
+| `temperature` | `numeric` | Yes | `NULL` | Primary temperature in °C, rounded to two decimal places. Null for an explicit null or a sentinel value. |
+| `humidity` | `numeric` | Yes | `NULL` | Relative humidity, 0–100%, rounded to one decimal place. |
+| `light_level` | `numeric` | Yes | `NULL` | Illuminance in lux, ≥ 0, rounded to one decimal place. |
+
+### location_readings
+
+| Column | PostgreSQL type | NULL allowed | Default | Purpose and constraints |
+|---|---|---|---|---|
+| `event_id` | `uuid` | No | — | Primary key. Matches the accepted event ID. |
+| `account_id` | `bigint` | No | — | Account that owns the event. |
+| `device_imei` | `varchar(15)` | No | — | Tracker identifier from the parent event. |
+| `timestamp_ms` | `bigint` | No | — | Normalized Unix time in milliseconds, ≥ 0. |
+| `normalized_payload` | `jsonb` | No | — | Full validated location JSON, including the accuracy category and address. |
+| `latitude` | `numeric` | No | — | Degrees from −90 to 90 inclusive. |
+| `longitude` | `numeric` | No | — | Degrees from −180 to 180 inclusive. |
+| `accuracy` | `numeric` | Yes | `NULL` | Uncertainty radius in meters, ≥ 0. The mapper rounds to whole meters after classification. |
+| `battery_level` | `integer` | Yes | `NULL` | Battery charge from 0 to 100 percent inclusive. |
+
+Both reading tables index `(account_id, device_imei, timestamp_ms DESC)`. The [history checks](app/quality.py) compare reports at the same instant and look up the preceding location. The worker stores frequently queried values in typed columns so these checks can use SQL directly. The JSONB columns preserve the full validated outputs for retrieval.
+
+### rejected_events
+
+Each row records one authenticated rejection. Repeating a bad request creates a separate request ID. The API stores the original bytes so malformed JSON can be investigated. Treat the body as sensitive. [Access and retention](#data-lifecycle)
+
+| Column | PostgreSQL type | NULL allowed | Default | Purpose and constraints |
+|---|---|---|---|---|
+| `id` | `uuid` | No | — | Primary key. The API generates a UUID for the rejection. |
+| `account_id` | `bigint` | No | — | Account authenticated by the key, even when the body names a different account. |
+| `request_id` | `uuid` | No | — | Unique UUID returned in `X-Request-ID`. Use it to find the failed validation rule in the logs. |
+| `received_at` | `timestamptz` | No | `now()` | Time the API recorded the rejection. Used for retention. |
+| `http_status` | `smallint` | No | — | HTTP 400, 403 or 422 only. |
+| `code` | `text` | No | — | Error identifier such as `INVALID_INPUT` or `ACCOUNT_MISMATCH`. |
+| `path` | `text` | No | — | Field path such as `Location.Latitude`, or `$` for the whole report. |
+| `body` | `bytea` | No | — | Original request bytes, at most 262,144 bytes (256 KiB). |
+
+The account index on `(account_id, received_at DESC)` supports recent rejection lookups. The worker uses `rejected_expiry` on `(received_at, id)` to remove the oldest expired rows first. The default retention period is 30 days. Cleanup runs while the worker is active.
+
+### alembic_version
+
+Alembic maintains this table to track the installed schema revision. The current migration chain has one head, `003`.
+
+| Column | PostgreSQL type | NULL allowed | Default | Purpose and constraints |
+|---|---|---|---|---|
+| `version_num` | `varchar(32)` | No | — | Primary key. Alembic writes the applied migration revision. |
+
+**Schema sources.** [001 creates the inbox and readings](alembic/versions/001_inbox.py) · [002 stores rejections](alembic/versions/002_rejected.py) · [003 indexes rejection expiry](alembic/versions/003_retention.py)

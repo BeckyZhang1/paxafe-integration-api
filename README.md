@@ -90,6 +90,8 @@ Sample 2 returns `422 INVALID_INPUT` at `Location.Latitude` with the message “
 
 ## Data model
 
+[Column types, nullability, defaults, keys and indexes](DESIGN.md#database-design)
+
 | Table | Purpose | Key constraints |
 |---|---|---|
 | `raw_events` | Original JSONB, source epoch, status, retry state and replay history | UUID primary key, unique account/provider/fingerprint, bounded states and lease checks |
