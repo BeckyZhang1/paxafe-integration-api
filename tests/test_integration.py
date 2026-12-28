@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 import simplejson as json
+from conftest import ACCOUNT_ID, API_KEY, OTHER_ACCOUNT_ID, OTHER_API_KEY
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import OperationalError
 
@@ -14,8 +15,8 @@ from app import db as database
 from app import inbox, tive, worker
 from app.config import MAX_ATTEMPTS
 
-key = {"X-API-Key": "local-test-key-478"}
-other = {"X-API-Key": "local-test-key-999"}
+key = {"X-API-Key": API_KEY}
+other = {"X-API-Key": OTHER_API_KEY}
 route = "/api/webhook/tive"
 
 
@@ -132,7 +133,9 @@ async def test_errors_and_isolation(client, cases, db):
     p = json.loads(json.dumps(cases[10]))
     assert (await client.post(route, content="{}")).status_code == 415
     assert (await client.post(route, headers={"X-API-Key": "bad"}, json=p)).status_code == 401
-    assert (await client.post(route, json=dict(p, AccountId="999"))).status_code == 422
+    assert (
+        await client.post(route, json=dict(p, AccountId=str(OTHER_ACCOUNT_ID)))
+    ).status_code == 422
     assert (await client.post(route, json=dict(p, DeviceName=" "))).status_code == 422
     assert (await client.post(route, json=dict(p, EntryTimeUtc="invalid"))).status_code == 422
     assert counts(db) == (0, 0, 0)
@@ -144,7 +147,7 @@ async def test_errors_and_isolation(client, cases, db):
     assert (await client.post(route, json=p, headers=other)).json()["event_id"] != r.json()[
         "event_id"
     ]
-    assert (await client.post(route, json=dict(p, AccountId=478))).status_code == 202
+    assert (await client.post(route, json=dict(p, AccountId=ACCOUNT_ID))).status_code == 202
     assert counts(db) == (3, 0, 0)
 
 
@@ -153,7 +156,7 @@ async def test_completed_duplicates_are_scoped_to_the_authenticated_account(db, 
     explicit = cases[0]
     body = json.dumps(explicit)
     first = await client.post(route, content=body, headers={"Content-Type": "application/json"})
-    assert first.status_code == 202 and first.json()["account_id"] == 478
+    assert first.status_code == 202 and first.json()["account_id"] == ACCOUNT_ID
     assert worker.run_once()
     forbidden = await client.post(
         route, content=body, headers={**other, "Content-Type": "application/json"}
@@ -172,7 +175,7 @@ async def test_omitted_account_is_inherited_even_after_completion(db, client, ca
     payload = json.loads(json.dumps(cases[10]))
     assert "AccountId" not in payload
     ids = set()
-    for headers, account in [(key, 478), (other, 999)]:
+    for headers, account in [(key, ACCOUNT_ID), (other, OTHER_ACCOUNT_ID)]:
         receipt = await client.post(route, headers=headers, json=payload)
         assert receipt.status_code == 202 and receipt.json()["account_id"] == account
         ids.add(receipt.json()["event_id"])
@@ -243,14 +246,14 @@ def expire(db, event_id, attempts=1):
 
 
 def test_replacement_process_finishes_without_http_or_resubmission(db, cases):
-    receipt = inbox.accept(cases[0], 478, uuid4())
+    receipt = inbox.accept(cases[0], ACCOUNT_ID, uuid4())
     # Exit the first process after the claim commits, before either output is written.
     subprocess.run(
         [sys.executable, "-c", "from app.inbox import claim; assert claim()[0] is not None"],
         check=True,
         timeout=20,
     )
-    assert inbox.lookup(receipt["id"], 478)["status"] == "processing"
+    assert inbox.lookup(receipt["id"], ACCOUNT_ID)["status"] == "processing"
     assert counts(db) == (1, 0, 0)
     expire(db, receipt["id"])
     replacement = subprocess.Popen([sys.executable, "-m", "app.worker"])
@@ -258,7 +261,7 @@ def test_replacement_process_finishes_without_http_or_resubmission(db, cases):
         deadline = monotonic() + 20
         while monotonic() < deadline:
             assert replacement.poll() is None
-            state = inbox.lookup(receipt["id"], 478)
+            state = inbox.lookup(receipt["id"], ACCOUNT_ID)
             if state["status"] == "completed":
                 break
             sleep(0.1)
@@ -276,12 +279,12 @@ def test_replacement_process_finishes_without_http_or_resubmission(db, cases):
 
 
 def test_skip_locked_and_competing_workers(db, cases):
-    first = inbox.accept(cases[0], 478, uuid4())
-    second = inbox.accept(cases[2], 478, uuid4())
+    first = inbox.accept(cases[0], ACCOUNT_ID, uuid4())
+    second = inbox.accept(cases[2], ACCOUNT_ID, uuid4())
     with db.begin() as lock:
         lock.execute(text("SELECT id FROM raw_events WHERE id=:id FOR UPDATE"), first)
         assert inbox.claim()[0]["id"] == second["id"]
-    inbox.accept(cases[3], 478, uuid4())
+    inbox.accept(cases[3], ACCOUNT_ID, uuid4())
     barrier = Barrier(2)
 
     def race():
@@ -294,7 +297,7 @@ def test_skip_locked_and_competing_workers(db, cases):
 
 
 def test_fencing_recovery_and_final_crash(db, cases):
-    row = inbox.accept(cases[0], 478, uuid4())
+    row = inbox.accept(cases[0], ACCOUNT_ID, uuid4())
     old, _ = inbox.claim()
     expire(db, row["id"])
     with pytest.raises(inbox.StaleClaim):
@@ -306,15 +309,15 @@ def test_fencing_recovery_and_final_crash(db, cases):
     with pytest.raises(inbox.StaleClaim):
         inbox.complete(old, tive.transform(cases[0]), "1")
     assert counts(db) == (1, 0, 0)
-    assert inbox.lookup(row["id"], 478)["status"] == "processing"
+    assert inbox.lookup(row["id"], ACCOUNT_ID)["status"] == "processing"
     expire(db, row["id"], MAX_ATTEMPTS)
     assert inbox.claim() == (None, [row["id"]])
-    assert inbox.lookup(row["id"], 478)["last_error_code"] == "LEASE_EXHAUSTED"
+    assert inbox.lookup(row["id"], ACCOUNT_ID)["last_error_code"] == "LEASE_EXHAUSTED"
 
 
 def test_rollback_and_redrive(db, cases):
     p = cases[0]
-    row = inbox.accept(p, 478, uuid4())
+    row = inbox.accept(p, ACCOUNT_ID, uuid4())
     claim, _ = inbox.claim()
     pair = tive.transform(p)
     pair.location["latitude"] = 91
@@ -324,7 +327,7 @@ def test_rollback_and_redrive(db, cases):
         inbox.complete(claim, pair, "1")
     assert counts(db) == (1, 0, 0)
     assert inbox.fail(claim, "TEST", "Test failure") == "dead_letter"
-    assert inbox.accept(p, 478, uuid4())["status"] == "dead_letter"
+    assert inbox.accept(p, ACCOUNT_ID, uuid4())["status"] == "dead_letter"
     inbox.replay(row["id"], "corrected mapper")
     with pytest.raises(ValueError):
         inbox.replay(row["id"], "again")
@@ -340,7 +343,7 @@ def test_rollback_and_redrive(db, cases):
 
 
 def test_expiry_during_publication(db, cases):
-    inbox.accept(cases[0], 478, uuid4())
+    inbox.accept(cases[0], ACCOUNT_ID, uuid4())
     claim, _ = inbox.claim()
 
     def revoke(conn, cursor, statement, *args):
@@ -358,7 +361,7 @@ def test_expiry_during_publication(db, cases):
 
 def test_retry_budget_and_uncertain_completion(db, cases, monkeypatch):
     p = cases[0]
-    row = inbox.accept(p, 478, uuid4())
+    row = inbox.accept(p, ACCOUNT_ID, uuid4())
 
     def transient(*args):
         raise OperationalError(None, None, None)
@@ -367,12 +370,12 @@ def test_retry_budget_and_uncertain_completion(db, cases, monkeypatch):
         patch.setattr(inbox, "complete", transient)
         for n in range(1, MAX_ATTEMPTS + 1):
             assert worker.run_once()
-            state = inbox.lookup(row["id"], 478)
+            state = inbox.lookup(row["id"], ACCOUNT_ID)
             assert state["attempts"] == n
             if n < MAX_ATTEMPTS:
                 assert state["status"] == "retry" and state["next_retry_at"] > state["updated_at"]
                 assert not worker.run_once()
-                assert inbox.accept(p, 478, uuid4())["status"] == "retry"
+                assert inbox.accept(p, ACCOUNT_ID, uuid4())["status"] == "retry"
                 with db.begin() as conn:
                     conn.exec_driver_sql("UPDATE raw_events SET available_at=now()")
         assert state["status"] == "dead_letter" and state["next_retry_at"] is None
@@ -385,14 +388,14 @@ def test_retry_budget_and_uncertain_completion(db, cases, monkeypatch):
 
     monkeypatch.setattr(inbox, "complete", lost_commit)
     assert worker.run_once()
-    assert inbox.lookup(row["id"], 478)["status"] == "completed"
+    assert inbox.lookup(row["id"], ACCOUNT_ID)["status"] == "completed"
     assert counts(db) == (1, 1, 1)
 
 
 def test_invalid_output_is_terminal(db, cases, monkeypatch):
-    row = inbox.accept(cases[0], 478, uuid4())
+    row = inbox.accept(cases[0], ACCOUNT_ID, uuid4())
     monkeypatch.setattr(tive, "address", lambda _: False)
     worker.run_once()
-    result = inbox.lookup(row["id"], 478)
+    result = inbox.lookup(row["id"], ACCOUNT_ID)
     assert result["status"] == "dead_letter" and result["last_error_code"] == "CONTRACT"
     assert result["attempts"] == 1 and counts(db) == (1, 0, 0)

@@ -20,7 +20,7 @@ Mapping version 3 adds temperature and movement diagnostics. Existing outputs re
 ## Time
 
 ### A-03 Epoch units and clock skew
-**Decision:** Accept milliseconds within MIN_MS inclusive and MAX_MS exclusive. Convert seconds only when offset-aware UTC agrees. Warn on disagreement or timestamps over 24 hours beyond receipt.\
+**Decision:** Accept milliseconds within MIN_EVENT_TIMESTAMP_MS inclusive and MAX_EVENT_TIMESTAMP_MS exclusive. Convert seconds only when offset-aware UTC agrees. Warn on disagreement or timestamps over 24 hours beyond receipt.\
 **Reason:** Device clocks drift and delivery can be delayed.\
 **Tradeoff:** Plausible milliseconds win over conflicting text. Late snapshots remain usable.\
 **Revisit when:** Device-specific clock drift or finer time precision becomes available.
@@ -56,7 +56,7 @@ Mapping version 3 adds temperature and movement diagnostics. Existing outputs re
 ## Data quality
 
 ### A-08 Movement, conflicts and late arrivals
-**Decision:** Compare the latest earlier committed device point within the account. Subtract both nonnegative accuracy radii from spherical distance, floor at zero and compare to elapsed time times MAX_SPEED_KMH. Missing accuracy contributes zero. Preserve conflicts at identical normalized times and warn on the later commit.\
+**Decision:** Compare the latest earlier committed device point within the account. Subtract both nonnegative accuracy radii from spherical distance, floor at zero and compare to elapsed time times MAX_PLAUSIBLE_SPEED_KMH. Missing accuracy contributes zero. Preserve conflicts at identical normalized times and warn on the later commit.\
 **Reason:** Account/device serialization prevents two concurrent corrections from both missing a conflict.\
 **Tradeoff:** Processing order affects warnings. Late data never rewrites earlier committed results. A speed warning describes possible movement, not a verified physical incident.\
 **Revisit when:** A sequence number or a separate reconciliation job permits ordering historical data.

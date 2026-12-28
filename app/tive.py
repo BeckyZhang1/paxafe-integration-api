@@ -9,7 +9,12 @@ from typing import NamedTuple
 
 from jsonschema import Draft7Validator, FormatChecker
 
-from app.config import MAX_MS, MAX_TEMP_C, MIN_MS, MIN_TEMP_C
+from app.config import (
+    MAX_EVENT_TIMESTAMP_MS,
+    MAX_PLAUSIBLE_TEMP_C,
+    MIN_EVENT_TIMESTAMP_MS,
+    MIN_PLAUSIBLE_TEMP_C,
+)
 
 
 def validator(filename):
@@ -46,11 +51,11 @@ def timestamp(payload, warnings):
             utc_ms = (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
         except (ValueError, OverflowError, TypeError) as err:
             raise InvalidInput("EntryTimeUtc", "Expected an ISO date-time with offset") from err
-    if MIN_MS <= epoch < MAX_MS:
+    if MIN_EVENT_TIMESTAMP_MS <= epoch < MAX_EVENT_TIMESTAMP_MS:
         if utc_ms is not None and epoch != utc_ms:
             warnings.append("UTC_MISMATCH")
         return epoch
-    if MIN_MS <= epoch * 1000 < MAX_MS and utc_ms == epoch * 1000:
+    if MIN_EVENT_TIMESTAMP_MS <= epoch * 1000 < MAX_EVENT_TIMESTAMP_MS and utc_ms == epoch * 1000:
         warnings.append("SECONDS_TO_MS")
         return epoch * 1000
     raise InvalidInput("EntryTimeEpoch", "Expected modern milliseconds or UTC-confirmed seconds")
@@ -111,7 +116,7 @@ def primary_temperature(value):
     celsius = Decimal(str(value))
     if celsius in (Decimal("327.67"), -32768):
         return None, "SUSPICIOUS_TEMPERATURE"
-    if celsius < MIN_TEMP_C or celsius > MAX_TEMP_C:
+    if celsius < MIN_PLAUSIBLE_TEMP_C or celsius > MAX_PLAUSIBLE_TEMP_C:
         return value, "IMPLAUSIBLE_TEMPERATURE"
     return value, None
 

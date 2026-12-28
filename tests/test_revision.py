@@ -3,6 +3,7 @@ from copy import deepcopy
 from uuid import uuid4
 
 import pytest
+from conftest import ACCOUNT_ID
 from sqlalchemy import text
 
 from app import inbox, replay, tive, worker
@@ -35,9 +36,9 @@ def test_accuracy_overlap(db, cases):
         if i >= 2:
             p["Location"]["Accuracy"] = None
         p["EntryTimeEpoch"] += 1000
-        row = inbox.accept(p, 478, uuid4())
+        row = inbox.accept(p, ACCOUNT_ID, uuid4())
         assert worker.run_once()
-        flags = inbox.lookup(row["id"], 478)["warnings"]
+        flags = inbox.lookup(row["id"], ACCOUNT_ID)["warnings"]
         assert ("IMPOSSIBLE_MOVEMENT" in flags) == (i >= 2)
 
 
@@ -46,8 +47,8 @@ def test_retention(db):
         for days in [31, 32, 33, 29, 0]:
             conn.execute(
                 text("""INSERT INTO rejected_events(id,account_id,request_id,received_at,http_status,code,path,body)
-                VALUES(:id,478,:r,now()-make_interval(days=>:n),400,'BAD','$',:body)"""),
-                {"id": uuid4(), "r": uuid4(), "n": days, "body": b"{"},
+                VALUES(:id,:account,:r,now()-make_interval(days=>:n),400,'BAD','$',:body)"""),
+                {"account": ACCOUNT_ID, "id": uuid4(), "r": uuid4(), "n": days, "body": b"{"},
             )
     assert inbox.purge_rejected(30, 2) == 2
     assert inbox.purge_rejected(30, 2) == 1
@@ -78,7 +79,7 @@ def test_cleanup_clock(monkeypatch):
 
 
 def test_replay_cli(db, cases, monkeypatch, capsys):
-    row = inbox.accept(cases[0], 478, uuid4())
+    row = inbox.accept(cases[0], ACCOUNT_ID, uuid4())
     monkeypatch.setattr(sys, "argv", ["replay", str(row["id"]), "--reason", "Corrected contract"])
 
     def refused():

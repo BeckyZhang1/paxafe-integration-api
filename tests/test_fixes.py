@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 import simplejson as json
+from conftest import ACCOUNT_ID
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from test_integration import counts, other, route
@@ -30,7 +31,7 @@ async def test_rejections(db, client, cases, monkeypatch):
             )
             assert (
                 saved["body"] == content
-                and saved["account_id"] == 478
+                and saved["account_id"] == ACCOUNT_ID
                 and saved["http_status"] == status
             )
     assert (
@@ -87,15 +88,15 @@ async def test_quotas_and_queue(db, client, cases, monkeypatch):
 def test_conflict_future_and_replay(db, cases):
     p = cases[10]
     p["EntryTimeEpoch"] = 4000000000000
-    rows = [inbox.accept(dict(p, EntityName=v), 478, uuid4()) for v in ("A", "B")]
+    rows = [inbox.accept(dict(p, EntityName=v), ACCOUNT_ID, uuid4()) for v in ("A", "B")]
     with ThreadPoolExecutor(2) as pool:
         assert all(pool.map(lambda _: worker.run_once(), rows))
-    flags = [inbox.lookup(r["id"], 478)["warnings"] for r in rows]
+    flags = [inbox.lookup(r["id"], ACCOUNT_ID)["warnings"] for r in rows]
     assert all("FUTURE_TIMESTAMP" in f for f in flags)
     assert sum("CONFLICTING_READING" in f for f in flags) == 1
-    row = inbox.accept(cases[2], 478, uuid4())
+    row = inbox.accept(cases[2], ACCOUNT_ID, uuid4())
     inbox.fail(inbox.claim()[0], "CONTRACT", "Failure")
     subprocess.run(
         [sys.executable, "-m", "app.replay", str(row["id"]), "--reason", "Reviewed"], check=True
     )
-    assert inbox.lookup(row["id"], 478)["replay_count"] == 1
+    assert inbox.lookup(row["id"], ACCOUNT_ID)["replay_count"] == 1

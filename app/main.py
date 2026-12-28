@@ -31,8 +31,8 @@ header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 # Small per-process demo quota. Bound memory by the configured account set.
-per_minute = int(os.getenv("GET_REQUESTS_PER_MINUTE", "300"))
-post_limit = int(os.getenv("POST_REQUESTS_PER_MINUTE", "1200"))
+per_minute = int(os.getenv("READ_RATE_LIMIT_PER_MINUTE", "300"))
+post_limit = int(os.getenv("INGEST_RATE_LIMIT_PER_MINUTE", "1200"))
 windows: dict[tuple[int, str], tuple[float, int]] = {}
 guard = Lock()
 
@@ -140,7 +140,7 @@ async def trace(request: Request, call_next):
 # Wrap the audit/error boundary so browser clients can read a database 503 too.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("SENDER_ORIGINS", "http://localhost:5173").split(","),
+    allow_origins=os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173").split(","),
     allow_methods=["POST", "GET"],
     allow_headers=["X-API-Key", "Content-Type"],
     expose_headers=["Location", "X-Request-ID"],

@@ -5,8 +5,13 @@ import httpx
 import pytest
 import simplejson as json
 
-os.environ["REQUESTS_PER_MINUTE"] = "5000"
-os.environ["API_KEYS"] = "478:local-test-key-478,999:local-test-key-999"
+ACCOUNT_ID = 478
+OTHER_ACCOUNT_ID = 999
+API_KEY = "local-test-key-478"
+OTHER_API_KEY = "local-test-key-999"
+os.environ["INGEST_RATE_LIMIT_PER_MINUTE"] = "5000"
+os.environ["READ_RATE_LIMIT_PER_MINUTE"] = "5000"
+os.environ["API_KEYS"] = f"{ACCOUNT_ID}:{API_KEY},{OTHER_ACCOUNT_ID}:{OTHER_API_KEY}"
 from app.db import engine
 from app.main import app
 
@@ -34,7 +39,7 @@ async def client(db):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
-        headers={"X-API-Key": "local-test-key-478"},
+        headers={"X-API-Key": API_KEY},
     ) as c:
         yield c
 

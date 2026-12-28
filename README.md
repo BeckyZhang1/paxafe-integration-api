@@ -52,8 +52,8 @@ fi
 docker compose up --build -d
 docker compose ps -a
 curl -fsS --retry 12 --retry-connrefused http://localhost:8000/health
-export KEY478=$(sed -n 's/^API_KEYS=478:\([^,]*\).*/\1/p' .env)
-export API=http://localhost:8000
+export API_KEY=$(sed -n 's/^API_KEYS=478:\([^,]*\).*/\1/p' .env)
+export API_BASE_URL=http://localhost:8000
 ```
 
 3. Check that the migration exited successfully and both processes are running.
@@ -77,16 +77,16 @@ Start `uv run uvicorn app.main:app --no-access-log` and `uv run python -m app.wo
 
 Opening [the API root](https://paxafe-integration-api-becky.vercel.app/) redirects to [Swagger UI](https://paxafe-integration-api-becky.vercel.app/docs).
 
-Use the exported API and KEY478 variables from Quick start.
-For hosted calls set `API=https://paxafe-integration-api-becky.vercel.app` and load the assigned key securely.
+Use the exported API_BASE_URL and API_KEY variables from Quick start.
+For hosted calls set `API_BASE_URL=https://paxafe-integration-api-becky.vercel.app` and load the assigned key securely.
 Send the inner payload, excluding the sample wrapper.
 
 ```sh
 jq '.payloads[0].payload' app/schemas/sample-tive-payloads.json > /tmp/tive-demo.json
-curl -i "$API/api/webhook/tive" -H "X-API-Key: $KEY478" \
+curl -i "$API_BASE_URL/api/webhook/tive" -H "X-API-Key: $API_KEY" \
   -H 'Content-Type: application/json' --data-binary @/tmp/tive-demo.json
 # Set EVENT_ID from the response, then repeat until completed or dead_letter.
-curl -sS "$API/api/events/$EVENT_ID" -H "X-API-Key: $KEY478" | jq .
+curl -sS "$API_BASE_URL/api/events/$EVENT_ID" -H "X-API-Key: $API_KEY" | jq .
 ```
 
 Example receipt after commit (202):
@@ -154,15 +154,15 @@ The table assumes a fresh database, the account 478 key and one running worker.
 | DATABASE_URL | API, worker, operator, migration | Direct PostgreSQL URI. Use a URL-encoded password. Compose supplies the value internally. |
 | POSTGRES_PASSWORD | Compose | Hex value for initial database creation. |
 | API_KEYS | Web and smoke test | Comma-separated account:key pairs. Choose 32 random bytes encoded as hex. Each key is unique. Multiple keys can refer to one account for rotation. |
-| SENDER_ORIGINS | Web | Comma-separated exact browser origins. Defaults to http://localhost:5173. |
-| POOL_SIZE | Web and worker | Five connections per process by default, one for the worker in Compose. No overflow, three-second pool timeout. |
-| POST_REQUESTS_PER_MINUTE | API | 1200 intake requests per account per process. |
-| GET_REQUESTS_PER_MINUTE | API | 300 status and queue requests per account per process. |
-| MAX_SPEED_KMH | Worker | 1000 by default. Applied to earlier completed readings. |
-| MIN_MS, MAX_MS | Web and worker | Inclusive lower and exclusive upper epoch bounds. Defaults 946684800000 and 4102444800000. |
+| CORS_ALLOWED_ORIGINS | Web | Comma-separated exact browser origins. Defaults to http://localhost:5173. |
+| DB_POOL_SIZE | Web and worker | Five connections per process by default, one for the worker in Compose. No overflow, three-second pool timeout. |
+| INGEST_RATE_LIMIT_PER_MINUTE | API | 1200 intake requests per account per process. |
+| READ_RATE_LIMIT_PER_MINUTE | API | 300 status and queue requests per account per process. |
+| MAX_PLAUSIBLE_SPEED_KMH | Worker | 1000 by default. Applied to earlier completed readings. |
+| MIN_EVENT_TIMESTAMP_MS, MAX_EVENT_TIMESTAMP_MS | Web and worker | Inclusive lower and exclusive upper epoch bounds. Defaults 946684800000 and 4102444800000. |
 | PORT | Web | Container port 8000 unless overridden. |
-| MIN_TEMP_C, MAX_TEMP_C | Worker | Inclusive warning bounds, −90 and 100 °C. |
-| REJECTED_RETENTION_DAYS | Worker | 30 days. Purged only while running. |
+| MIN_PLAUSIBLE_TEMP_C, MAX_PLAUSIBLE_TEMP_C | Worker | Inclusive warning bounds, −90 and 100 °C. |
+| REJECTED_EVENT_RETENTION_DAYS | Worker | 30 days. Purged only while running. |
 
 ## Testing
 

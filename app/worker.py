@@ -10,7 +10,7 @@ from jsonschema import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app import inbox, tive
-from app.config import REJECTED_RETENTION_DAYS
+from app.config import REJECTED_EVENT_RETENTION_DAYS
 from app.db import engine
 
 log = logging.getLogger("worker")
@@ -77,7 +77,7 @@ def run(stop):
         if now >= next_purge:
             next_purge = now + 3600
             try:
-                deleted = inbox.purge_rejected(REJECTED_RETENTION_DAYS)
+                deleted = inbox.purge_rejected(REJECTED_EVENT_RETENTION_DAYS)
                 if deleted:
                     log.info(json.dumps({"rejected_purged": deleted}))
             except SQLAlchemyError as exc:

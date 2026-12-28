@@ -6,9 +6,9 @@ from datetime import timedelta
 
 from sqlalchemy import text
 
-speed_limit = float(os.getenv("MAX_SPEED_KMH", "1000"))
+speed_limit = float(os.getenv("MAX_PLAUSIBLE_SPEED_KMH", "1000"))
 if not math.isfinite(speed_limit) or speed_limit <= 0:
-    raise ValueError("MAX_SPEED_KMH must be positive and finite")
+    raise ValueError("MAX_PLAUSIBLE_SPEED_KMH must be positive and finite")
 
 
 def distance_km(previous, current):

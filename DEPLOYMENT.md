@@ -24,8 +24,8 @@ Run CLI commands in the relevant linked repository. Check the active Vercel scop
 | DATABASE_URL | Migration shell | Direct TLS owner connection for Alembic only |
 | DATABASE_URL | API project, sensitive production variable | Direct TLS application connection shared with the worker |
 | API_KEYS | API project, sensitive production variable | Account to key assignments for webhook and status |
-| POOL_SIZE | API project | Set 1 per process for the small hosted environment |
-| SENDER_ORIGINS | API production | https://mock-tive-sender-becky.vercel.app |
+| DB_POOL_SIZE | API project | Set 1 per process for the small hosted environment |
+| CORS_ALLOWED_ORIGINS | API production | https://mock-tive-sender-becky.vercel.app |
 | VITE_API_BASE_URL | Sender production build | https://paxafe-integration-api-becky.vercel.app |
 
 Generate independent keys for 478 and 999. Follow [configuration](README.md#configuration) for format and limits.
@@ -40,7 +40,7 @@ The role must exist before migration 003 for its conditional grant. Provision eq
 3. Create the FastAPI project. Set production variables and deploy with `vercel deploy --prod`. Inspect the production origin and check /health.
 4. Start a single worker as described below. Check its process status and logs. The image's web command is overridden by vercel.json.
 5. Create the Vite project. Set its production API origin before building. Run `vercel deploy --prod` from the sender directory.
-6. Confirm the exact sender origin in SENDER_ORIGINS and the API host in the sender's connect-src policy. Redeploy affected projects if either value changes.
+6. Confirm the exact sender origin in CORS_ALLOWED_ORIGINS and the API host in the sender's connect-src policy. Redeploy affected projects if either value changes.
 
 ### Changing a domain
 
@@ -59,7 +59,7 @@ The role must exist before migration 003 for its conditional grant. Provision eq
 - [ ] Inspect the OPTIONS response for the exact sender origin. A foreign browser origin must receive no access grant.
 - [ ] Run ops/queue.sql with operator access. Expect zero missing pairs and no overdue work after draining.
 
-For a black-box test use `uv run python ops/smoke.py` with BASE_URL set to the public API origin and API_KEYS provided privately.
+For a black-box test use `uv run python ops/smoke.py` with API_BASE_URL set to the public API origin and API_KEYS provided privately.
 This writes synthetic data. Keep personal information out of test payloads.
 
 ## Start and stop

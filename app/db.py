@@ -1,12 +1,12 @@
 import simplejson as json
 from sqlalchemy import create_engine
 
-from app.config import DATABASE_URL, POOL_SIZE
+from app.config import DATABASE_URL, DB_POOL_SIZE
 
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
-    pool_size=POOL_SIZE,
+    pool_size=DB_POOL_SIZE,
     max_overflow=0,
     pool_timeout=3,
     hide_parameters=True,

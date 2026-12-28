@@ -15,7 +15,9 @@ payloads = json.loads(
 )["payloads"]
 key = next(p.split(":", 1)[1] for p in os.environ["API_KEYS"].split(",") if p.startswith("478:"))
 with httpx.Client(
-    base_url=os.getenv("BASE_URL", "http://localhost:8000"), headers={"X-API-Key": key}, timeout=10
+    base_url=os.getenv("API_BASE_URL", "http://localhost:8000"),
+    headers={"X-API-Key": key},
+    timeout=10,
 ) as client:
     client.get("/health").raise_for_status()
     for n, expected in [(1, 202), (2, 422), (10, 403), (11, 202), (8, 202)]:

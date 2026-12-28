@@ -2,6 +2,7 @@ from uuid import uuid4
 
 import pytest
 import simplejson as json
+from conftest import ACCOUNT_ID, API_KEY, OTHER_ACCOUNT_ID, OTHER_API_KEY
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
@@ -39,7 +40,7 @@ async def test_limits_auth_and_docs(db, cases, monkeypatch):
         monkeypatch.setattr(main, "per_minute", 1)
         monkeypatch.setattr(main, "windows", {})
         event = "/api/events/" + str(uuid4())
-        headers = {"X-API-Key": "local-test-key-478"}
+        headers = {"X-API-Key": API_KEY}
         assert (await client.get(event, headers=headers)).status_code == 404
         limited = await client.get(event, headers=headers)
         assert limited.status_code == 429 and limited.headers["Retry-After"] == "60"
@@ -49,9 +50,9 @@ def test_preserve_raw_precision_and_milliseconds(db, cases):
     p = cases[5]
     p["extra"] = {"opaque": [False, None, 0, {}]}
     p["Location"]["Latitude"] = parse(b"38.9716123456789012345")
-    row = inbox.accept(p, 478, uuid4())
+    row = inbox.accept(p, ACCOUNT_ID, uuid4())
     worker.run_once()
-    stored = inbox.lookup(row["id"], 478)
+    stored = inbox.lookup(row["id"], ACCOUNT_ID)
     assert stored["location"]["latitude"] == p["Location"]["Latitude"]
     assert stored["sensor"]["timestamp"] == p["EntryTimeEpoch"] * 1000
     with db.connect() as conn:
@@ -67,9 +68,9 @@ def test_zero_exponent_rejected():
 def test_old_and_new_account_keys_overlap(db, monkeypatch):
     from app.config import api_keys
 
-    monkeypatch.setenv("API_KEYS", "478:rotation-first-key,478:rotation-next-key")
-    assert list(api_keys().values()) == [478, 478]
-    monkeypatch.setenv("API_KEYS", "478:rotation-first-key,999:rotation-first-key")
+    monkeypatch.setenv("API_KEYS", f"{ACCOUNT_ID}:{API_KEY},{ACCOUNT_ID}:{OTHER_API_KEY}")
+    assert list(api_keys().values()) == [ACCOUNT_ID, ACCOUNT_ID]
+    monkeypatch.setenv("API_KEYS", f"{ACCOUNT_ID}:{API_KEY},{OTHER_ACCOUNT_ID}:{API_KEY}")
     with pytest.raises(ValueError):
         api_keys()
 
