@@ -1,46 +1,123 @@
-"""Black-box acceptance check against a running stack with account 478."""
+"""Exercise the running API, database and worker from a clean Python image."""
 
 import json
 import os
+import secrets
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
-import httpx
-from dotenv import load_dotenv
+BASE = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
+KEY = os.environ["API_KEY"]
+ORIGIN = os.getenv("SENDER_ORIGIN", "http://localhost:5173")
+WEBHOOK = "/api/webhook/tive"
+SAMPLES = Path(__file__).resolve().parents[1] / "app/schemas/sample-tive-payloads.json"
 
-load_dotenv()
 
-payloads = json.loads(
-    (Path(__file__).parents[1] / "app/schemas/sample-tive-payloads.json").read_text()
-)["payloads"]
-key = next(p.split(":", 1)[1] for p in os.environ["API_KEYS"].split(",") if p.startswith("478:"))
-with httpx.Client(
-    base_url=os.getenv("API_BASE_URL", "http://localhost:8000"),
-    headers={"X-API-Key": key},
-    timeout=10,
-) as client:
-    client.get("/health").raise_for_status()
-    for n, expected in [(1, 202), (2, 422), (10, 403), (11, 202), (8, 202)]:
-        payload = payloads[n - 1]["payload"]
-        result = client.post("/api/webhook/tive", json=payload)
-        assert result.status_code == expected or (expected == 202 and result.status_code == 200)
-        if expected != 202:
-            continue
-        receipt = result.json()
-        deadline = monotonic() + 40
-        while monotonic() < deadline:
-            event = client.get(receipt["status_url"]).raise_for_status().json()
-            if event["status"] in ("completed", "dead_letter"):
-                break
-            sleep(0.5)
-        assert event["status"] == "completed"
-        assert event["data"]["sensor"]["device_imei"] == payload["DeviceId"]
-        assert event["data"]["location"]["longitude"] == payload["Location"]["Longitude"]
-        duplicate = client.post("/api/webhook/tive", json=payload)
-        assert duplicate.status_code == 200 and duplicate.json()["duplicate"]
-        assert duplicate.json()["event_id"] == receipt["event_id"]
-    assert (
-        client.post("/api/webhook/tive", headers={"X-API-Key": "invalid"}, json={}).status_code
-        == 401
+def request(path, body=None, *, key=KEY, method=None, headers=None):
+    req = Request(BASE + path, method=method, headers=headers or {})
+    if key:
+        req.add_header("X-API-Key", key)
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+        req.data = json.dumps(body).encode()
+    try:
+        response = urlopen(req, timeout=10)
+    except HTTPError as error:
+        response = error
+    with response:
+        return (
+            response.status,
+            response.headers,
+            None if method == "OPTIONS" else json.loads(response.read() or "null"),
+        )
+
+
+def fresh(payload, device, epoch):
+    utc = datetime.fromtimestamp(epoch / 1000, UTC).isoformat(timespec="milliseconds")
+    return dict(
+        payload, DeviceId=device, EntryTimeEpoch=epoch, EntryTimeUtc=utc.replace("+00:00", "Z")
     )
-print("HTTP intake, worker, both readings, resend, invalid input, wrong account and key passed.")
+
+
+def ready():
+    deadline = monotonic() + 60
+    while monotonic() < deadline:
+        try:
+            if request("/health", key=None)[0] == 200:
+                return
+        except (URLError, TimeoutError):
+            pass
+        sleep(1)
+    raise TimeoutError("Health check failed after 60 seconds")
+
+
+def preflight():
+    status, headers, _ = request(
+        WEBHOOK,
+        method="OPTIONS",
+        key=None,
+        headers={
+            "Origin": ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Content-Type,X-API-Key",
+        },
+    )
+    assert status == 200 and headers.get("Access-Control-Allow-Origin") == ORIGIN, status
+    allowed = headers.get("Access-Control-Allow-Headers", "").lower()
+    assert "x-api-key" in allowed and "content-type" in allowed
+
+
+def submit(payload, expected):
+    status, _, result = request(WEBHOOK, payload)
+    assert status == expected, (status, result.get("code"))
+    if expected != 202:
+        return
+    assert not result["duplicate"]
+    deadline = monotonic() + 60
+    while monotonic() < deadline:
+        status, _, event = request(result["status_url"])
+        assert status == 200, status
+        if event["status"] in ("completed", "dead_letter"):
+            break
+        sleep(0.5)
+    assert event["status"] == "completed", event["status"]
+    assert event["data"]["sensor"]["device_imei"] == payload["DeviceId"]
+    assert event["data"]["location"]["longitude"] == payload["Location"]["Longitude"]
+    status, _, again = request(WEBHOOK, payload)
+    assert status == 200 and again["duplicate"] and again["event_id"] == result["event_id"]
+
+
+def invalid_key():
+    assert request(WEBHOOK, {}, key="invalid")[0] == 401
+
+
+def main():
+    samples = json.loads(SAMPLES.read_text())["payloads"]
+    checks = [("health", ready), ("CORS preflight", preflight), ("invalid key", invalid_key)]
+    for n, expected in [(1, 202), (2, 422), (10, 403), (11, 202), (8, 202)]:
+        payload = samples[n - 1]["payload"]
+        if expected == 202:
+            payload = fresh(
+                payload, str(10**14 + secrets.randbelow(9 * 10**14)), time_ns() // 1_000_000
+            )
+        label = "both readings and duplicate" if expected == 202 else f"HTTP {expected}"
+        checks.append((f"sample {n} {label}", lambda p=payload, code=expected: submit(p, code)))
+    failed = False
+    for name, check in checks:
+        try:
+            check()
+            print("PASS", name)
+        except (AssertionError, OSError, ValueError, KeyError, TypeError) as error:
+            print("FAIL", name, type(error).__name__, str(error))
+            failed = True
+            if check == ready:
+                break
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
