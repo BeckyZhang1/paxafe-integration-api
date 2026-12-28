@@ -10,10 +10,14 @@ from app import inbox, replay, tive, worker
 
 
 @pytest.mark.anyio
-async def test_root_redirect(client):
-    redirect = await client.get("/")
-    assert redirect.status_code == 307 and redirect.headers["location"] == "/docs"
-    assert (await client.get("/docs")).status_code == 200
+async def test_root_and_docs_are_separate(client):
+    root = await client.get("/", follow_redirects=False)
+    assert root.status_code == 200
+    assert "location" not in root.headers
+    assert root.json() == {"service": "PAXAFE • Tive integration", "docs": "/docs"}
+    docs = await client.get("/docs", follow_redirects=False)
+    assert docs.status_code == 200
+    assert "text/html" in docs.headers["content-type"]
     assert "/" not in (await client.get("/openapi.json")).json()["paths"]
 
 

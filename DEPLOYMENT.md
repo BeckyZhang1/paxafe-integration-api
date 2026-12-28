@@ -9,7 +9,7 @@
 | Storage | Neon Free | AWS us-west-2 | PostgreSQL 18, direct TLS |
 | Sender | Vercel Hobby | Global CDN | Vite build served from dist |
 
-The API and worker share a Vercel project. The [sender](https://mock-tive-sender-becky.vercel.app) has its own. Check [Swagger UI](https://paxafe-integration-api-becky.vercel.app/docs) and [health](https://paxafe-integration-api-becky.vercel.app/health).
+The API and worker share a Vercel project. The [sender](https://mock-tive-sender-becky.vercel.app) has its own. Check the [API root](https://paxafe-integration-api-becky.vercel.app/) for JSON with `service` and `docs`. Check [Swagger UI](https://paxafe-integration-api-becky.vercel.app/docs) and [health](https://paxafe-integration-api-becky.vercel.app/health).
 
 ## Accounts and variables
 

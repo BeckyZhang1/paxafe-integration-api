@@ -16,7 +16,7 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse, RedirectResponse
+from starlette.responses import JSONResponse
 
 from app import inbox, tive
 from app.body import Rejection, read_json
@@ -260,7 +260,7 @@ def queue(account: Account):
 
 @app.get("/", include_in_schema=False)
 def root():
-    return RedirectResponse("/docs")
+    return {"service": app.title, "docs": app.docs_url}
 
 
 @app.get("/health", responses={503: {"model": Error}})

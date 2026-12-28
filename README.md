@@ -5,12 +5,12 @@ Tive trackers report temperature and location during pharmaceutical shipments. T
 | Live service | Source |
 |---|---|
 | [Mock sender](https://mock-tive-sender-becky.vercel.app) | [Sender repository](https://github.com/BeckyZhang1/mock-tive-sender) |
-| [API docs](https://paxafe-integration-api-becky.vercel.app/docs) · [Health](https://paxafe-integration-api-becky.vercel.app/health) | [API repository](https://github.com/BeckyZhang1/paxafe-integration-api) |
+| [API root](https://paxafe-integration-api-becky.vercel.app/) · [Swagger UI](https://paxafe-integration-api-becky.vercel.app/docs) · [Health](https://paxafe-integration-api-becky.vercel.app/health) | [API repository](https://github.com/BeckyZhang1/paxafe-integration-api) |
 
-**Hosted demo.** The worker is normally off. New events wait in `pending` until the owner [starts it](DEPLOYMENT.md#start-and-stop). Request the test key privately.
+**Hosted demo.** The test API key is provided separately in the submission.
 
 ## Try it
-1. Open the sender and enter the test key and click **Generate valid payload** with **Account ID** blank.
+1. Open the sender, enter the test API key and click **Generate valid payload** with **Account ID** blank.
 2. Click **Send payload**. Save the event ID and wait for `completed`. Check the sensor temperature and the location coordinates.
 3. Click **Resend exact payload**. Expect HTTP 200, `duplicate: true` and the original event ID.
 4. Change only `Temperature.Celsius` and click **Send payload**. A new event ID and `CONFLICTING_READING` show that the device reported different values at the same time.
@@ -44,7 +44,8 @@ flowchart LR
 | GET | `/api/events/{event_id}` | `X-API-Key` | Read status, warnings and errors. A completed event includes `data.sensor` and `data.location`. |
 | GET | `/api/queue` | `X-API-Key` | Count `pending` and `retry` events together, count dead letters separately and show the age of the oldest ready item. Exclude `processing`. |
 | GET | `/health` | Public | Check that the API can query `raw_events`. Check worker status separately. |
-| GET | `/` | Public | Redirect to `/docs`. |
+| GET | `/` | Public | Return JSON with the service name and documentation path. |
+| GET | `/docs` | Public | Open Swagger UI. |
 
 Run this example with curl and jq from the API root. POST one inner `payload` and save the receipt. An unchanged sample can already exist if you have run it before.
 
@@ -72,7 +73,6 @@ curl -fsS "$API_BASE_URL$status_url" -H "X-API-Key: $API_KEY" | jq '{status,warn
 |---|---|
 | 200 | Successful read or duplicate of a `completed` or `dead_letter` event. On a duplicate, check the event status. |
 | 202 | New report or duplicate in `pending`, `processing` or `retry`. Follow `status_url` with the same key. |
-| 307 | GET `/` redirects to `/docs`. |
 | 400 | Fix malformed UTF-8 JSON, repeated keys, excessive nesting or unsupported numbers. |
 | 401 | Supply exactly one valid `X-API-Key` header. |
 | 403 | The explicit `AccountId` differs from the key’s account. |
