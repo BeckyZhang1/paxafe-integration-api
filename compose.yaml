@@ -16,10 +16,11 @@ x-tools: &tools
   depends_on:
     web:
       condition: service_started
-    worker:
-      condition: service_started
 
 services:
+  load:
+    <<: *tools
+    entrypoint: ["python", "ops/load_test.py"]
   smoke:
     <<: *tools
     command: ["python", "ops/smoke.py"]
