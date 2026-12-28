@@ -1,5 +1,4 @@
 import json
-import logging
 import os
 import secrets
 from datetime import datetime
@@ -22,8 +21,6 @@ from app import inbox, tive
 from app.body import Rejection, read_json
 from app.config import api_keys
 from app.db import engine
-
-log = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="PAXAFE • Tive integration", version="1.0")
 keys = api_keys()
@@ -123,17 +120,15 @@ async def trace(request: Request, call_next):
         response.headers["Retry-After"] = "60" if response.status_code == 429 else "2"
     response.headers["X-Request-ID"] = str(request.state.id)
     response.headers["Cache-Control"] = "no-store"
-    log.info(
-        json.dumps(
-            dict(
-                request_id=str(request.state.id),
-                http_status=response.status_code,
-                method=request.method,
-                elapsed_ms=round(1000 * (monotonic() - start), 2),
-                **request.state.audit,
-            )
-        )
-    )
+    # Vercel captures stdout even when the ASGI host filters INFO logs.
+    audit = {
+        "request_id": str(request.state.id),
+        "http_status": response.status_code,
+        "method": request.method,
+        "elapsed_ms": round(1000 * (monotonic() - start), 2),
+        **request.state.audit,
+    }
+    print(json.dumps(audit), flush=True)
     return response
 
 

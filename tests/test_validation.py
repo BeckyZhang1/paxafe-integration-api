@@ -1,5 +1,3 @@
-import logging
-
 import pytest
 import simplejson as json
 from conftest import API_KEY
@@ -50,16 +48,15 @@ def test_validation_hints(cases, field, value, rule, hint):
         ),
     ],
 )
-async def test_safe_validation_diagnostics(client, cases, caplog, value, message, details):
+async def test_safe_validation_diagnostics(client, cases, capsys, value, message, details):
     report = cases[0]
     report["Location"]["Latitude"] = value
     report["DeviceName"] = "private-tracker"
-    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
-        response = await client.post(
-            "/api/webhook/tive",
-            content=json.dumps(report),
-            headers={"Content-Type": "application/json"},
-        )
+    response = await client.post(
+        "/api/webhook/tive",
+        content=json.dumps(report),
+        headers={"Content-Type": "application/json"},
+    )
     assert response.status_code == 422
     request_id = response.headers["X-Request-ID"]
     assert response.json() == {
@@ -68,11 +65,13 @@ async def test_safe_validation_diagnostics(client, cases, caplog, value, message
         "path": "Location.Latitude",
         "message": message,
     }
-    audit = next(json.loads(line) for line in caplog.messages if request_id in line)
+    output = capsys.readouterr().out
+    audit = json.loads(output)
+    assert audit["request_id"] == request_id
     assert audit["http_status"] == 422
     assert audit["code"] == "INVALID_INPUT"
     assert audit["path"] == "Location.Latitude"
     assert details.items() <= audit.items()
     for secret in (API_KEY, "private-coordinate", "private-tracker", report["DeviceId"]):
-        assert secret not in caplog.text
+        assert secret not in output
         assert secret not in response.text

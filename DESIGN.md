@@ -99,7 +99,7 @@ Contract and integrity failures go straight to `dead_letter`. Other failures ret
 
 ### Observability
 
-**Today.** [HTTP logs](app/main.py) include request IDs. For HTTP 422 INVALID_INPUT errors, search by `request_id` to find the first failing `path` and `rule`. Schema bounds include the failed `limit`. Type errors include `expected` and `received` JSON types. The validator builds messages from schema constraints and type names to keep keys and submitted readings out of logs. [Validation tests](tests/test_validation.py)
+**Today.** [HTTP logs](app/main.py) write one JSON record to standard output per request. For HTTP 422 INVALID_INPUT errors, search by `request_id` to find the first failing `path` and `rule`. Schema bounds include the failed `limit`. Type errors include `expected` and `received` JSON types. The validator builds messages from schema constraints and type names to keep keys and submitted readings out of logs. [Validation tests](tests/test_validation.py)
 
 [Worker logs](app/worker.py) include event ID, attempts, queue and processing times and error codes. [Queue SQL](ops/queue.sql) checks unfinished work and missing pairs. The [health check](app/main.py) verifies database access even with the worker off.
 
