@@ -45,6 +45,7 @@ Send the inner `payload` from a sample. This local example requires curl and jq.
 ```sh
 API_BASE_URL=http://localhost:8000
 API_KEY=local-dev-api-key-0001
+SECONDARY_API_KEY=local-dev-api-key-0002  # Local sample 10
 receipt=$(jq -c '.payloads[0].payload' app/schemas/sample-tive-payloads.json | curl -fsS \
   "$API_BASE_URL/api/webhook/tive" -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' --data-binary @-)
 printf '%s\n' "$receipt"
@@ -65,6 +66,7 @@ curl -fsS "$API_BASE_URL$status_url" -H "X-API-Key: $API_KEY" | jq '{status,warn
 | 400 / 413 / 415 / 422 | Check JSON syntax, the 256 KiB limit, content type and field errors respectively. |
 | 401 / 403 / 404 | Check the key, explicit account and event ownership respectively. |
 | 429 / 503 | Wait for `Retry-After` and resend unchanged if the receipt is uncertain. Keep `X-Request-ID`. |
+
 ## Data model
 | Table | Purpose | Key constraints |
 |---|---|---|
@@ -72,13 +74,14 @@ curl -fsS "$API_BASE_URL$status_url" -H "X-API-Key: $API_KEY" | jq '{status,warn
 | sensor_readings | Queryable measurements plus complete validated sensor JSONB | One row per event, composite event/account/IMEI foreign key, range checks |
 | location_readings | Coordinates, accuracy, battery and complete location JSONB | Same composite ownership check, one row per event, bounded coordinates and battery |
 | rejected_events | Bounded request bytes and safe diagnostics | Unique request UUID, authenticated account, 400/403/422 status and 256 KiB maximum |
+
 ## Configuration
 Compose supplies local defaults. Keep the bundled development keys local. Use independent production secrets. See [runtime settings](DEPLOYMENT.md#accounts-and-variables) and [.env.example](.env.example).
 | Variable | Used by | Meaning |
 |---|---|---|
 | DATABASE_URL | API, worker, operator, migration | Direct PostgreSQL URI. Use a URL-encoded password. Compose supplies the value internally. |
 | POSTGRES_PASSWORD | Compose | Local database password. Use hex for overrides. |
-| API_KEYS | Web | Comma-separated `account:key` pairs. Use unique keys. For sample 10, use `local-dev-api-key-0002` locally. |
+| API_KEYS | Web | Comma-separated `account:key` pairs. Use unique keys. For sample 10, use the second local key.
 | CORS_ALLOWED_ORIGINS | Web | Comma-separated exact browser origins. Defaults to http://localhost:5173. |
 | DB_POOL_SIZE | Web and worker | 5 connections per process, 1 for the Compose worker. Wait up to three seconds for a connection. |
 | INGEST_RATE_LIMIT_PER_MINUTE | API | 1200 intake requests per account per process. |
@@ -90,6 +93,7 @@ Compose supplies local defaults. Keep the bundled development keys local. Use in
 | REJECTED_EVENT_RETENTION_DAYS | Worker | 30 days. Purged only while running. |
 | API_KEY, API_BASE_URL | Tools | First local key and http://web:8000 in Compose. |
 | SENDER_ORIGIN | Smoke | Browser origin for preflight, http://localhost:5173 by default. |
+
 ## Tests
 Run the smoke check above for HTTP, browser permissions, validation, worker output and duplicate handling.
 With uv, Python 3.12 and PostgreSQL, run the full suite against a fresh database. **Tests truncate tables in databases ending in `_test`.**
@@ -118,6 +122,7 @@ Use a fresh database, one worker and the first local key. Wait for each accepted
 | 11 | 202 | Missing account inherited, absent optional values null |
 | 12 | 202 | Keep 1739647646000, UTC differs by five hours |
 | 13 | 422 | Names alone cannot identify the device |
+
 ## Performance
 Local Docker runs on an Intel Core i5 Mac with 32 GB RAM, a 4-vCPU, 4 GiB Linux VM and PostgreSQL 18. Each run submitted 2,000 reports from 100 devices with 20 concurrent clients.
 Intake measures accepted POSTs per second. Elapsed time includes polling every ID to a terminal state. Storage is the change in `pg_database_size` divided by accepted events.
@@ -128,6 +133,7 @@ Intake measures accepted POSTs per second. Elapsed time includes polling every I
 Run from a local clone with a fresh Compose project for each run. Repeat with `WORKERS=3`. The load command refuses external API origins.
 ```sh
 (
+set -e
 export WORKERS=1
 export COMPOSE_PROJECT_NAME=localbench$WORKERS
 export INGEST_RATE_LIMIT_PER_MINUTE=1000000 READ_RATE_LIMIT_PER_MINUTE=1000000
@@ -137,9 +143,10 @@ docker compose ps worker
 db_size() {
   docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select pg_database_size(current_database())"'
 }
-db_size
+before=$(db_size)
 docker compose run --rm load --events 2000 --concurrency 20
-db_size
+after=$(db_size)
+printf "Bytes/event %s\n" "$(((after-before)/2000))"
 docker compose down
 )
 ```
