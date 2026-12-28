@@ -1,136 +1,108 @@
-# PAXAFE integration API
-
-This service accepts Tive tracking snapshots and returns a durable receipt.
-A separate worker converts each accepted snapshot into a PAXAFE sensor reading and a location reading.
-
-[Sender](https://mock-tive-sender-becky.vercel.app) · [API docs](https://paxafe-integration-api-becky.vercel.app/docs) · [Health](https://paxafe-integration-api-becky.vercel.app/health)
-
-## Architecture
-
+# PAXAFE Integration API
+Tive trackers report temperature and location during pharmaceutical shipments, and this API converts each report into PAXAFE sensor and location readings.
+The mock sender generates test reports and displays the saved readings.
+| Live service | Source |
+|---|---|
+| [Mock sender](https://mock-tive-sender-becky.vercel.app) | [Sender repository](https://github.com/BeckyZhang1/mock-tive-sender) |
+| [API docs](https://paxafe-integration-api-becky.vercel.app/docs) · [Health](https://paxafe-integration-api-becky.vercel.app/health) | [API repository](https://github.com/BeckyZhang1/paxafe-integration-api) |
+The test key is shared separately. [Start the worker](DEPLOYMENT.md#start-and-stop) before trying the hosted workflow.
+## Try it
+1. Open the sender, enter the test key and click **Generate valid payload** with **Account ID** blank.
+2. Click **Send payload**. Save the event ID. When processing reaches `completed`, compare temperature and coordinates in the two results.
+3. Click **Resend exact payload**. Expect HTTP 200, `duplicate: true` and the original ID.
+4. Set `Temperature.Celsius` to a different number. Click **Send payload**. The new ID should complete with `CONFLICTING_READING` because device and time stayed the same.
+## Run locally
+Install Git and Docker with Compose v2. Run these commands with Docker running and port 8000 free.
+```sh
+git clone https://github.com/BeckyZhang1/paxafe-integration-api.git
+cd paxafe-integration-api
+docker compose up --build -d
+docker compose run --rm smoke
+```
+Compose starts PostgreSQL, applies migrations and starts the API and worker. Expect eight PASS lines and exit code 0.
+Open [local docs](http://localhost:8000/docs) or [run the sender](https://github.com/BeckyZhang1/mock-tive-sender#run-locally) with `local-dev-api-key-0001`.
+Stop with `docker compose down`. The named database volume survives. Keep its original password for subsequent starts.
+## How it works
 ```mermaid
 flowchart LR
-  A[Mock sender] -->|POST + API key| B[FastAPI]
-  B -->|commit pending| C[(PostgreSQL raw_events)]
-  C -->|claim one row| D[Python worker]
-  D --> E[Tive mapping and two output checks]
-  E -->|one transaction| F[(sensor_readings + location_readings + completed)]
-  E -->|failure| G[retry or dead_letter]
-  G --> C
-  A -->|GET by ID| B
-  B -->|one scoped snapshot| F
+    S[Sender] -->|POST| A[FastAPI]
+    A -->|Validate and commit| D[(PostgreSQL)]
+    A -->|Event ID| S
+    D -->|Claim one report| W[Python worker]
+    W -->|Validate and commit both readings together| D
+    S -->|GET by ID| A
+    A -->|Read status and results| D
 ```
 
-- The PostgreSQL inbox holds both the original payload and the durable work item.
-- A separate worker validates both output contracts before opening the publication transaction.
-- Both readings and completion commit together. Polling returns a single consistent snapshot.
-- Transient errors schedule retries. Deterministic failures or exhausted attempts go to a dead letter.
-- Every lookup and duplicate check uses the account authenticated by the API key.
-
-## Tech stack and design choices
-
-| Layer | Choice | Reason |
-|---|---|---|
-| API | Python 3.12, FastAPI | Typed responses and generated documentation |
-| Validation | JSON Schema Draft 7 | Apply the supplied contracts after documented measurement cleanup |
-| Database | PostgreSQL 18, Neon when hosted | One transactional store for the inbox and readings |
-| Data access | SQLAlchemy with explicit SQL, Alembic | Visible locking and versioned migrations |
-| Queue | PostgreSQL inbox with SKIP LOCKED | Atomic intake without a second write to a queue |
-| Tooling | uv, pytest, Ruff, GitHub Actions | Reproducible builds and checks |
-| Hosting | Vercel function and daemon | Separate HTTP and processing lifecycles within free quotas |
-
-## Quick start
-
-1. Install Docker with Compose v2, curl, jq and OpenSSL. Clone the repository and open its root in a POSIX shell.
-2. Create the local configuration once, then start PostgreSQL, the migration, web service and worker.
-
-```sh
-umask 077
-if [ ! -e .env ]; then
-  printf 'POSTGRES_PASSWORD=%s\nAPI_KEYS=478:%s,999:%s\n' \
-    "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
-fi
-docker compose up --build -d
-docker compose ps -a
-curl -fsS --retry 12 --retry-connrefused http://localhost:8000/health
-export API_KEY=$(sed -n 's/^API_KEYS=478:\([^,]*\).*/\1/p' .env)
-export API_BASE_URL=http://localhost:8000
-```
-
-3. Check that the migration exited successfully and both processes are running.
-4. Open [local docs](http://localhost:8000/docs) or follow the [sender setup](https://github.com/BeckyZhang1/mock-tive-sender#quick-start).
-5. Use `docker compose down` to stop. Keep the original .env and database volume together.
-
-The worker must run for new events to complete. The API can still accept them during a processing outage.
-See [volume upgrades](DEPLOYMENT.md#release-and-rollback) before migrating an existing Compose database.
-
-Alternatively, set DATABASE_URL and API_KEYS in .env for Python 3.12 and PostgreSQL 18. Run `uv sync --locked` then `uv run alembic upgrade head`.
-Start `uv run uvicorn app.main:app --no-access-log` and `uv run python -m app.worker` separately.
-
-## API reference
-
+## API
 | Method | Path | Authentication | Purpose |
 |---|---|---|---|
 | POST | /api/webhook/tive | X-API-Key | Store one original event and return its receipt |
 | GET | /api/events/{event_id} | X-API-Key | Read status, warnings, errors and the completed pair |
 | GET | /api/queue | X-API-Key | Inspect queued and dead-letter counts and oldest ready age for this account |
 | GET | /health | Public | Check database connectivity and inbox availability |
-
-Opening [the API root](https://paxafe-integration-api-becky.vercel.app/) redirects to [Swagger UI](https://paxafe-integration-api-becky.vercel.app/docs).
-
-Use the exported API_BASE_URL and API_KEY variables from Quick start.
-For hosted calls set `API_BASE_URL=https://paxafe-integration-api-becky.vercel.app` and load the assigned key securely.
-Send the inner payload, excluding the sample wrapper.
-
+Send the inner `payload` from a sample. This local example requires curl and jq. Run it in the repository root.
 ```sh
-jq '.payloads[0].payload' app/schemas/sample-tive-payloads.json > /tmp/tive-demo.json
-curl -i "$API_BASE_URL/api/webhook/tive" -H "X-API-Key: $API_KEY" \
-  -H 'Content-Type: application/json' --data-binary @/tmp/tive-demo.json
-# Set EVENT_ID from the response, then repeat until completed or dead_letter.
-curl -sS "$API_BASE_URL/api/events/$EVENT_ID" -H "X-API-Key: $API_KEY" | jq .
+API_BASE_URL=http://localhost:8000
+API_KEY=local-dev-api-key-0001
+receipt=$(jq -c '.payloads[0].payload' app/schemas/sample-tive-payloads.json | curl -fsS \
+  "$API_BASE_URL/api/webhook/tive" -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' --data-binary @-)
+printf '%s\n' "$receipt"
 ```
 
-Example receipt after commit (202):
-
+A fresh submission returns HTTP 202. The UUID varies.
 ```json
 {"event_id":"2a689023-f4f7-4df8-94b8-6db088238583","account_id":478,"status":"pending","duplicate":false,"status_url":"/api/events/2a689023-f4f7-4df8-94b8-6db088238583"}
 ```
-
-The Location header is the relative status path. Poll it with the same account until completed or dead_letter.
-On completion, read `data.sensor` and `data.location`. Earlier states have null data.
-
-| HTTP | Meaning and action |
+Run this in the same shell. Repeat until `completed` or `dead_letter`. Only completed events expose both readings.
+```sh
+status_url=$(printf '%s' "$receipt" | jq -er '.status_url')
+curl -fsS "$API_BASE_URL$status_url" -H "X-API-Key: $API_KEY" | jq '{status,warnings,data}'
+```
+| HTTP | Meaning |
 |---|---|
-| 200 | Found event, healthy database, queue snapshot or terminal duplicate. Inspect status. |
-| 202 | New or active duplicate. Keep the ID and poll. |
-| 400 | Correct malformed JSON, duplicate properties or unsupported numeric precision. |
-| 401 | Supply one valid API key. |
-| 403 | Explicit AccountId differs from the authenticated account. |
-| 404 | The event is missing or belongs to another account. |
-| 413 / 415 | Limit the body to 256 KiB and use application/json. |
-| 422 | Check the reported path, required fields and coordinates. |
-| 429 | Respect Retry-After. Intake and polling have separate quotas. |
-| 500 / 503 | Retain X-Request-ID. Retry the unchanged body after an uncertain receipt. |
-
-An exact resend preserves the event ID within one account.
-A corrected measurement at the same device time receives a new ID.
-Changing the sender generator account affects only the next generated payload.
-Use the test key field to change the authenticated account.
-
+| 200 / 202 | A read or terminal duplicate returns 200. New and active duplicate reports return 202. |
+| 400 / 413 / 415 / 422 | Check JSON syntax, the 256 KiB limit, content type and field errors respectively. |
+| 401 / 403 / 404 | Check the key, explicit account and event ownership respectively. |
+| 429 / 503 | Wait for `Retry-After` and resend unchanged if the receipt is uncertain. Keep `X-Request-ID`. |
 ## Data model
-
 | Table | Purpose | Key constraints |
 |---|---|---|
 | raw_events | Original JSONB, source epoch, status, retry state and replay history | UUID primary key, unique account/provider/fingerprint, bounded states and lease checks |
 | sensor_readings | Queryable measurements plus complete validated sensor JSONB | One row per event, composite event/account/IMEI foreign key, range checks |
 | location_readings | Coordinates, accuracy, battery and complete location JSONB | Same composite ownership check, one row per event, bounded coordinates and battery |
 | rejected_events | Bounded request bytes and safe diagnostics | Unique request UUID, authenticated account, 400/403/422 status and 256 KiB maximum |
-
-Both reading tables index account, IMEI and timestamp in descending time order.
-
+## Configuration
+Compose supplies local defaults. Keep the bundled development keys local. Use independent production secrets. See [runtime settings](DEPLOYMENT.md#accounts-and-variables) and [.env.example](.env.example).
+| Variable | Used by | Meaning |
+|---|---|---|
+| DATABASE_URL | API, worker, operator, migration | Direct PostgreSQL URI. Use a URL-encoded password. Compose supplies the value internally. |
+| POSTGRES_PASSWORD | Compose | Local database password. Use hex for overrides. |
+| API_KEYS | Web | Comma-separated `account:key` pairs. Use unique keys. For sample 10, use `local-dev-api-key-0002` locally. |
+| CORS_ALLOWED_ORIGINS | Web | Comma-separated exact browser origins. Defaults to http://localhost:5173. |
+| DB_POOL_SIZE | Web and worker | 5 connections per process, 1 for the Compose worker. Wait up to three seconds for a connection. |
+| INGEST_RATE_LIMIT_PER_MINUTE | API | 1200 intake requests per account per process. |
+| READ_RATE_LIMIT_PER_MINUTE | API | 300 status and queue requests per account per process. |
+| MAX_PLAUSIBLE_SPEED_KMH | Worker | 1000 by default. Applied to earlier completed readings. |
+| MIN_EVENT_TIMESTAMP_MS, MAX_EVENT_TIMESTAMP_MS | Web and worker | Inclusive lower and exclusive upper epoch bounds. Defaults 946684800000 and 4102444800000. |
+| PORT | Web | Container port 8000 unless overridden. |
+| MIN_PLAUSIBLE_TEMP_C, MAX_PLAUSIBLE_TEMP_C | Worker | Inclusive warning bounds, −90 and 100 °C. |
+| REJECTED_EVENT_RETENTION_DAYS | Worker | 30 days. Purged only while running. |
+| API_KEY, API_BASE_URL | Tools | First local key and http://web:8000 in Compose. |
+| SENDER_ORIGIN | Smoke | Browser origin for preflight, http://localhost:5173 by default. |
+## Tests
+Run the smoke check above for HTTP, browser permissions, validation, worker output and duplicate handling.
+With uv, Python 3.12 and PostgreSQL, run the full suite against a fresh database. **Tests truncate tables in databases ending in `_test`.**
+```sh
+createdb -h localhost paxafe_test
+export DATABASE_URL=postgresql://localhost/paxafe_test
+uv sync --locked
+uv run alembic upgrade head
+uv run pytest -q
+```
+Expect all tests to pass, including the [fixture matrix](tests/test_integration.py) and competing workers.
 ## Sample outcomes
-
-The table assumes a fresh database, the account 478 key and one running worker.
-
+Use a fresh database, one worker and the first local key. Wait for each accepted sample to finish. Numbers follow [file order](app/schemas/sample-tive-payloads.json).
 | # | POST | Expected result |
 |---|---|---|
 | 1 | 202 | Both full output examples, shipment device mismatch |
@@ -146,54 +118,35 @@ The table assumes a fresh database, the account 478 key and one running worker.
 | 11 | 202 | Missing account inherited, absent optional values null |
 | 12 | 202 | Keep 1739647646000, UTC differs by five hours |
 | 13 | 422 | Names alone cannot identify the device |
-
-## Configuration
-
-| Variable | Used by | Meaning |
-|---|---|---|
-| DATABASE_URL | API, worker, operator, migration | Direct PostgreSQL URI. Use a URL-encoded password. Compose supplies the value internally. |
-| POSTGRES_PASSWORD | Compose | Hex value for initial database creation. |
-| API_KEYS | Web and smoke test | Comma-separated account:key pairs. Choose 32 random bytes encoded as hex. Each key is unique. Multiple keys can refer to one account for rotation. |
-| CORS_ALLOWED_ORIGINS | Web | Comma-separated exact browser origins. Defaults to http://localhost:5173. |
-| DB_POOL_SIZE | Web and worker | Five connections per process by default, one for the worker in Compose. No overflow, three-second pool timeout. |
-| INGEST_RATE_LIMIT_PER_MINUTE | API | 1200 intake requests per account per process. |
-| READ_RATE_LIMIT_PER_MINUTE | API | 300 status and queue requests per account per process. |
-| MAX_PLAUSIBLE_SPEED_KMH | Worker | 1000 by default. Applied to earlier completed readings. |
-| MIN_EVENT_TIMESTAMP_MS, MAX_EVENT_TIMESTAMP_MS | Web and worker | Inclusive lower and exclusive upper epoch bounds. Defaults 946684800000 and 4102444800000. |
-| PORT | Web | Container port 8000 unless overridden. |
-| MIN_PLAUSIBLE_TEMP_C, MAX_PLAUSIBLE_TEMP_C | Worker | Inclusive warning bounds, −90 and 100 °C. |
-| REJECTED_EVENT_RETENTION_DAYS | Worker | 30 days. Purged only while running. |
-
-## Testing
-
-**Use a disposable database ending in _test.** Fixtures truncate application data.
-Keep the worker stopped on this database. Set DATABASE_URL to that database in the current shell.
-
+## Performance
+Local Docker runs on an Intel Core i5 Mac with 32 GB RAM, a 4-vCPU, 4 GiB Linux VM and PostgreSQL 18. Each run submitted 2,000 reports from 100 devices with 20 concurrent clients.
+Intake measures accepted POSTs per second. Elapsed time includes polling every ID to a terminal state. Storage is the change in `pg_database_size` divided by accepted events.
+| Workers | Accepted / failed | POST/s | POST p50 / p95 / p99 (ms) | Elapsed | Completed | Bytes/event |
+|---|---|---|---|---|---|---|
+| 1 | 2,000 / 0 | 98.95 | 194.28 / 258.46 / 451.28 | 57.20 s | 2,000 | 4,903 |
+| 3 | 2,000 / 0 | 107.53 | 173.65 / 268.89 / 522.45 | 29.35 s | 2,000 | 4,669 |
+Run from a local clone with a fresh Compose project for each run. Repeat with `WORKERS=3`. The load command refuses external API origins.
 ```sh
-uv sync --locked
-uv run alembic upgrade head
-uv run ruff check app alembic tests ops
-uv run ruff format --check app alembic tests ops
-uv run pytest -q
+(
+export WORKERS=1
+export COMPOSE_PROJECT_NAME=localbench$WORKERS
+export INGEST_RATE_LIMIT_PER_MINUTE=1000000 READ_RATE_LIMIT_PER_MINUTE=1000000
+docker compose up --build -d --scale worker=$WORKERS
+docker compose run --rm smoke
+docker compose ps worker
+db_size() {
+  docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select pg_database_size(current_database())"'
+}
+db_size
+docker compose run --rm load --events 2000 --concurrency 20
+db_size
+docker compose down
+)
 ```
-
-Contract tests cover the fixture matrix, both example outputs, rounding and warnings.
-
-PostgreSQL tests cover concurrent intake, publication rollback, stale leases, deduplication and replay.
-
-CI checks fresh migrations, downgrade and upgrade, then verifies the Compose services using ops/smoke.py.
-
-## Limitations and scaling
-
-- Rate limits are local to each web process. Horizontal scaling increases the aggregate limit.
-- Multiple workers give no global ordering guarantee. Older arrivals leave committed results intact.
-- Raw events have no retention job. Their fingerprints define the deduplication window.
-- Cold functions and suspended database compute can add latency to the first request.
-
-If throughput or fan-out requires a broker, use a transactional outbox or CDC to publish to Kafka keyed by IMEI.
-Keep account isolation and idempotent consumers, index readings in time-series storage and archive raw snapshots with an explicit retention policy.
-
-## Further reading
-
-- [Assumptions and data policies](ASSUMPTIONS.md)
-- [Deployment and operations](DEPLOYMENT.md)
+## Project layout
+- [app](app/) contains FastAPI, schemas and the worker.
+- [alembic](alembic/) holds migrations.
+- [ops](ops/) contains operational checks.
+- [tests](tests/) verifies mappings and transactions.
+- [.github](.github/workflows/) runs CI.
+[Design](DESIGN.md) · [Mapping assumptions](ASSUMPTIONS.md) · [Deployment and operations](DEPLOYMENT.md)
