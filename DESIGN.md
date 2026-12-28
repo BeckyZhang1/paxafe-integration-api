@@ -5,6 +5,22 @@
 - Publish a validated sensor and location pair together.
 - Keep ownership, processing errors and corrections visible to the right account.
 
+## Technology stack
+
+| Component | Technology | Why we use it |
+|---|---|---|
+| API and worker | Python 3.12, uv, python-dotenv | Share one mapping module across processes, lock dependencies and load local settings. |
+| HTTP | FastAPI, Pydantic, Uvicorn, OpenAPI and Swagger UI | Validate response models, publish OpenAPI and serve the local API over ASGI. |
+| Payloads | jsonschema with format checks, simplejson, Decimal | Check the supplied schemas and preserve decimal precision through parsing and rounding. |
+| Persistence | PostgreSQL 18 on Neon, SQLAlchemy Core, psycopg 3 | Store reports and jobs together. Explicit SQL handles row locks, leases and atomic writes. |
+| Schema changes | Alembic | Apply versioned database migrations locally and in production. |
+| API tests | pytest, HTTPX, Ruff | Exercise ASGI requests against PostgreSQL and check Python style in CI. |
+| Mock sender | React 19, TypeScript, CSS, Fetch and AbortController | Keep the editor, receipt and polling state together. Cancel stale requests when credentials change. |
+| Sender build and tests | Node.js 24, npm, Vite, Vitest, ESLint | Run a local dev server, build static assets and test request handling and polling. |
+| Local deployment | Docker, Compose, Nginx | Start the API, database and worker together. Nginx serves the built sender image. |
+| Hosting | Vercel Functions, Daemons and static hosting | Run short API requests, scale the background worker independently and publish the sender with its own origin. |
+| Delivery | GitHub Actions, Vercel CLI | Check both repositories on push and deploy each project independently. |
+
 ## Data flow
 
 ```mermaid
@@ -83,7 +99,9 @@ Contract and integrity failures go straight to `dead_letter`. Other failures ret
 
 ### Observability
 
-**Today.** [HTTP logs](app/main.py) include request IDs. [Worker logs](app/worker.py) include event ID, attempts, queue and processing times and error codes. [Queue SQL](ops/queue.sql) checks unfinished work and missing pairs. The [health check](app/main.py) verifies database access even with the worker off.
+**Today.** [HTTP logs](app/main.py) include request IDs. For HTTP 422 INVALID_INPUT errors, search by `request_id` to find the first failing `path` and `rule`. Schema bounds include the failed `limit`. Type errors include `expected` and `received` JSON types. The validator builds messages from schema constraints and type names to keep keys and submitted readings out of logs. [Validation tests](tests/test_validation.py)
+
+[Worker logs](app/worker.py) include event ID, attempts, queue and processing times and error codes. [Queue SQL](ops/queue.sql) checks unfinished work and missing pairs. The [health check](app/main.py) verifies database access even with the worker off.
 
 **Limit.** Automatic paging and device silence detection are not handled.
 

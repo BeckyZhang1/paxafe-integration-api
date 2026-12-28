@@ -201,6 +201,7 @@ async def receive(request: Request, response: Response, account: Account):
     try:
         tive.validate(payload)
     except tive.InvalidInput as exc:
+        request.state.audit.update(path=exc.path, rule=exc.rule, **exc.details)
         raise Rejection(422, "INVALID_INPUT", str(exc), exc.path) from exc
     if payload.get("AccountId", account) != account:
         raise Rejection(403, "ACCOUNT_MISMATCH", "Account does not match API key", "AccountId")

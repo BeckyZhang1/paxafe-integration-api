@@ -7,7 +7,7 @@ Tive trackers report temperature and location during pharmaceutical shipments. T
 | [Mock sender](https://mock-tive-sender-becky.vercel.app) | [Sender repository](https://github.com/BeckyZhang1/mock-tive-sender) |
 | [API root](https://paxafe-integration-api-becky.vercel.app/) · [Swagger UI](https://paxafe-integration-api-becky.vercel.app/docs) · [Health](https://paxafe-integration-api-becky.vercel.app/health) | [API repository](https://github.com/BeckyZhang1/paxafe-integration-api) |
 
-**Hosted demo.** The test API key is provided separately in the submission.
+**Hosted demo.** The submission includes separate keys for accounts 478 and 999. Use 478 for the walkthrough and 999 for sample 10.
 
 ## Try it
 1. Open the sender, enter the test API key and click **Generate valid payload** with **Account ID** blank.
@@ -81,10 +81,12 @@ curl -fsS "$API_BASE_URL$status_url" -H "X-API-Key: $API_KEY" | jq '{status,warn
 | 405 | Use the HTTP method in the endpoint table. |
 | 413 | The request body exceeds 256 KiB. |
 | 415 | Use `Content-Type: application/json`. |
-| 422 | Correct the invalid field in `path`. Malformed event IDs also return 422. |
+| 422 | Use `path` and `message` to fix the first invalid field, then send the corrected report. Malformed event IDs also return 422. |
 | 429 | Wait before retrying. The API sets `Retry-After: 60`. The [firewall](DEPLOYMENT.md#rate-limits) can also return 429. |
 | 500 | Unexpected failure. Save `X-Request-ID` if present and check the logs. |
 | 503 | Storage is unavailable. For an API-generated 503, wait two seconds and retry the same request. |
+
+Sample 2 returns `422 INVALID_INPUT` at `Location.Latitude` with the message “Location.Latitude must be between -90 and 90, inclusive.” A string such as `"north"` yields “Expected number, received string.” Use `request_id` to find the [failed rule in the API log](DESIGN.md#observability).
 
 ## Data model
 

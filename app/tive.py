@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from pathlib import Path
 from typing import NamedTuple
 
-from jsonschema import Draft7Validator, FormatChecker
+from jsonschema import Draft7Validator, FormatChecker, ValidationError
 
 from app.config import (
     MAX_EVENT_TIMESTAMP_MS,
@@ -28,10 +28,16 @@ sensor_schema = validator("px-sensor-schema.json")
 location_schema = validator("px-location-schema.json")
 
 
+UTC_HINT = "Use an ISO 8601 timestamp with a UTC offset, such as 2025-02-10T19:27:26Z."
+DEVICE_HINT = "DeviceId must contain exactly 15 digits."
+
+
 class InvalidInput(ValueError):
-    def __init__(self, path, message):
+    def __init__(self, path, rule, message, **details):
         super().__init__(message)
         self.path = path
+        self.rule = rule
+        self.details = details
 
 
 class ReadingPair(NamedTuple):
@@ -50,7 +56,7 @@ def timestamp(payload, warnings):
             delta = instant - datetime(1970, 1, 1, tzinfo=UTC)
             utc_ms = (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
         except (ValueError, OverflowError, TypeError) as err:
-            raise InvalidInput("EntryTimeUtc", "Expected an ISO date-time with offset") from err
+            raise InvalidInput("EntryTimeUtc", "format", UTC_HINT) from err
     if MIN_EVENT_TIMESTAMP_MS <= epoch < MAX_EVENT_TIMESTAMP_MS:
         if utc_ms is not None and epoch != utc_ms:
             warnings.append("UTC_MISMATCH")
@@ -58,7 +64,14 @@ def timestamp(payload, warnings):
     if MIN_EVENT_TIMESTAMP_MS <= epoch * 1000 < MAX_EVENT_TIMESTAMP_MS and utc_ms == epoch * 1000:
         warnings.append("SECONDS_TO_MS")
         return epoch * 1000
-    raise InvalidInput("EntryTimeEpoch", "Expected modern milliseconds or UTC-confirmed seconds")
+    raise InvalidInput(
+        "EntryTimeEpoch",
+        "epoch_window",
+        f"Use Unix milliseconds from {MIN_EVENT_TIMESTAMP_MS} (inclusive) to "
+        f"{MAX_EVENT_TIMESTAMP_MS} (exclusive). Seconds require a matching EntryTimeUtc.",
+        minimum=MIN_EVENT_TIMESTAMP_MS,
+        exclusive_maximum=MAX_EVENT_TIMESTAMP_MS,
+    )
 
 
 def coerce(value, kinds, path):
@@ -133,20 +146,65 @@ def sanitize(payload):
     return result, warnings
 
 
+def json_type(value):
+    if value is None:
+        return "null"
+    return {
+        bool: "boolean",
+        int: "integer",
+        float: "number",
+        Decimal: "number",
+        str: "string",
+        list: "array",
+        dict: "object",
+    }[type(value)]
+
+
+def schema_issue(error: ValidationError) -> InvalidInput:
+    """Use schema constraints only. Validator messages can contain submitted values."""
+    rule = error.validator
+    path = ".".join(map(str, error.path)) or "$"
+    if rule == "required":
+        missing = next(k for k in error.validator_value if k not in error.instance)
+        path = f"{path}.{missing}" if error.path else missing
+        return InvalidInput(path, rule, f"{path} is required.")
+    if rule == "type":
+        expected = error.validator_value
+        if isinstance(expected, list):
+            expected = " or ".join(expected)
+        received = json_type(error.instance)
+        message = f"Expected {expected}, received {received}."
+        return InvalidInput(path, rule, message, expected=expected, received=received)
+    if rule in ("minimum", "maximum"):
+        limit = error.validator_value
+        if "minimum" in error.schema and "maximum" in error.schema:
+            low, high = error.schema["minimum"], error.schema["maximum"]
+            message = f"{path} must be between {low} and {high}, inclusive."
+        else:
+            bound = "at least" if rule == "minimum" else "at most"
+            message = f"{path} must be {bound} {limit}."
+        return InvalidInput(path, rule, message, limit=limit)
+    if rule == "format" and error.validator_value == "date-time":
+        return InvalidInput(path, rule, UTC_HINT)
+    if rule == "pattern" and path == "DeviceId":
+        return InvalidInput(path, rule, DEVICE_HINT)
+    if rule == "enum":
+        choices = ", ".join(json.dumps(choice) for choice in error.validator_value)
+        return InvalidInput(path, rule, f"{path} must be one of {choices}.")
+    return InvalidInput(path, rule, f"Check the {rule} constraint for {path}.")
+
+
 def validate(payload):
     payload, _ = sanitize(payload)
     error = next(incoming.iter_errors(payload), None)
     if error:
-        path = list(error.path)
-        if error.validator == "required":
-            path.append(next(k for k in error.validator_value if k not in error.instance))
-        raise InvalidInput(".".join(map(str, path)) or "$", f"Failed {error.validator} validation")
+        raise schema_issue(error)
     if "AccountId" in payload and not -(2**63) <= payload["AccountId"] < 2**63:
-        raise InvalidInput("AccountId", "Expected signed 64-bit integer")
+        raise InvalidInput("AccountId", "int64", "AccountId must fit in a signed 64-bit integer.")
     if not payload["DeviceName"].strip():
-        raise InvalidInput("DeviceName", "Device name must contain text")
+        raise InvalidInput("DeviceName", "nonblank", "DeviceName must contain non-whitespace text.")
     if len(payload["DeviceId"]) != 15:
-        raise InvalidInput("DeviceId", "Expected 15 digits")
+        raise InvalidInput("DeviceId", "pattern", DEVICE_HINT)
     timestamp(payload, [])
 
 
