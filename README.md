@@ -35,6 +35,7 @@ flowchart LR
   DB -->|Claim work| W[Python worker] -->|Save both readings| DB
   S -->|Poll status| A
 ```
+See detailed design decisions in [Design](DESIGN.md).
 
 ## API
 
